@@ -2,6 +2,8 @@
 export interface Env {
   // Keys callers authenticate with: GATEWAY_KEY (named "main") plus any number of GATEWAY_KEY_<NAME> secrets.
   GATEWAY_KEY?: string;
+  GATEWAY_READ_KEY?: string; // Read-only key for the usage export and gateway status.
+  GATEWAY_USAGE_READERS?: string; // Existing gateway key names with read access, separated by commas.
   // Read-only key for the dashboard link; it cannot send API requests.
   DASHBOARD_KEY?: string;
   ANTHROPIC_KEY_1?: string;
@@ -85,6 +87,15 @@ export const utcHour = (t: number): string => new Date(t).toISOString().slice(0,
 /** Start of the rolling 24-hour spending window: the current UTC hour and the 23 before it. */
 export const spendWindowStart = (now: number): string => utcHour(now - 23 * HOUR_MS);
 export const spendCap = (env: Env): number => Math.max(0, Number(env.DAILY_SPEND_CAP_USD) || 0);
+export function clientSpendCap(env: Env, client: string): number {
+  const vars = env as unknown as Record<string, unknown>;
+  const value = Number(vars[`APP_DAILY_SPEND_CAP_USD_${client.toUpperCase()}`]);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+export function canReadGatewayUsage(env: Env, client: string): boolean {
+  return env.GATEWAY_USAGE_READERS?.split(',').some((name) => name.trim().toLowerCase() === client) ?? false;
+}
 // Per Worker instance: estimated spend in the rolling 24-hour window, refreshed from usage_hourly at most once a
 // minute and increased locally as this instance records requests. A runaway guard, not an exact meter.
 export const spendState = { spent: 0, loadedAt: 0 };

@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { estimateOpenAICost, openaiPriceFor, openaiPriceState, parseOpenAIPricing, plausibleOpenAI } from '../src/openai-pricing.ts';
 import { classify, errorDetails } from '../src/shared.ts';
-import { openaiSse, openaiUsageFromJson, SseUsageScanner, withStreamUsage, type Usage } from '../src/usage.ts';
+import { openaiBackgroundWindow, openaiSse, openaiUsageFromJson, SseUsageScanner, watchOpenAIResponseCreated,
+  withStreamUsage, type Usage } from '../src/usage.ts';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -20,6 +21,29 @@ function scan(text: string, chunkSize = 1000): Usage {
   for (let i = 0; i < bytes.length; i += chunkSize) s.push(bytes.slice(i, i + chunkSize));
   return s.finish();
 }
+
+test('background completion window comes from the top-level Responses options', () => {
+  const body = (request: object) => new TextEncoder().encode(JSON.stringify(request)).buffer as ArrayBuffer;
+  assert.equal(openaiBackgroundWindow(body({ metadata: { background: true } })), null);
+  assert.equal(openaiBackgroundWindow(body({ background: false })), null);
+  assert.equal(openaiBackgroundWindow(body({ background: true })), 'soonest');
+  assert.equal(openaiBackgroundWindow(body({ background_options: { completion_window: '8h' }, background: true })), '8h');
+  assert.equal(openaiBackgroundWindow(new TextEncoder().encode('{"\\u0062ackground":true}').buffer), 'soonest');
+});
+
+test('background response ID is registered once from the created event, even when the event is split', () => {
+  const encode = (s: string) => new TextEncoder().encode(s);
+  const ids: string[] = [];
+  const watch = watchOpenAIResponseCreated((id) => ids.push(id));
+  watch(encode('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_'));
+  assert.deepEqual(ids, []);
+  watch(encode('split","instructions":"' + 'x'.repeat(30_000)));
+  watch(encode('data: {"type":"response.created","response":{"id":"resp_other"}}\n'));
+  assert.deepEqual(ids, ['resp_split']);
+  const reordered = watchOpenAIResponseCreated((id) => ids.push(id));
+  reordered(encode('data: {"response":{"status":"queued","id":"resp_reordered"},"type":"response.created"}\n'));
+  assert.deepEqual(ids, ['resp_split', 'resp_reordered']);
+});
 
 test('Responses usage: cached reads and both cache-write lifetimes are split out of the input', () => {
   const u = openaiUsageFromJson(JSON.stringify({ model: 'gpt-6.1-sol-2026-09-30', service_tier: 'default', usage: RESPONSES_USAGE }), null);

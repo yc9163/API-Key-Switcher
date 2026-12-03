@@ -24,6 +24,7 @@ Nothing that records or checks is allowed to fail or slow down a request: every 
 | `src/pricing.ts` | Price table (refreshed daily from Anthropic's pricing page, built-in fallback) and cost estimate |
 | `src/store.ts` | D1 reads/writes: usage rows, daily and hourly totals, key health, `/gateway/usage`; the shared spending cap |
 | `src/openai.ts` | The GPT entry point (`/openai/v1/...`): routes, passthrough, recording, the GPT key check |
+| `src/openai-background.ts` | Registers background response IDs, retrieves final usage and settles each response once |
 | `src/openai-pricing.ts` | OpenAI price table (refreshed daily from OpenAI's pricing page, built-in fallback) and cost estimate |
 | `src/dashboard.ts` | Key checks (`max_tokens: 0` probes; a one-token embedding for GPT), dashboard routes (`/`, `/dashboard/data`, `/dashboard/check`) and the data the page renders |
 | `src/discover.ts` | Daily model list and cost-report probe per key; Anthropic status page |
@@ -42,6 +43,7 @@ Nothing that records or checks is allowed to fail or slow down a request: every 
 | `usage` | One row per metered call (`/v1/messages`, and GPT generations and embeddings with slot `100`): time, key slot, gateway key (`client`), app, model, status, tokens, estimated cost, raw `usage` JSON. Never prompts or replies |
 | `usage_daily` | Running totals per UTC day / slot / client / app / model. The dashboard reads only this (cheap) |
 | `usage_hourly` | Requests and cost per UTC hour: the activity heatmap and the spending cap |
+| `openai_background` | Pending and settled background response IDs, original caller metadata and polling state. Contains no prompts or replies |
 | `key_state` | Keys that reported running out of credit (Anthropic's "credit balance is too low", OpenAI's `credit_balance_exhausted`), until when |
 | `key_health` | Latest check result per slot, with rate limits and workspace from the response headers |
 | `alert_state` | Last state notified per subject (`key:<slot>`, `cap`) |
@@ -51,6 +53,7 @@ Nothing that records or checks is allowed to fail or slow down a request: every 
 
 - **Secrets** (in Cloudflare only; `npx wrangler secret list` shows the names): `GATEWAY_KEY`, `GATEWAY_KEY_<NAME>`, `ANTHROPIC_KEY_1` … `_6`, `OPENAI_API_KEY` (the GPT key, optional), `NTFY_TOPIC`, optionally `DASHBOARD_KEY` (makes the dashboard private).
 - **Settings** (`vars` in `wrangler.jsonc`, deployed with the code): renewal days, monthly credit, key-check model and interval, spending cap, public URL. Keep every value a **string**; numbers there stop `.dev.vars` from loading under `wrangler dev`.
+- **App budgets and usage permissions:** `APP_DAILY_SPEND_CAP_USD_<NAME>` sets an optional budget per authenticated key. `GATEWAY_USAGE_READERS` lists existing keys that may read raw usage and status. A separate `GATEWAY_READ_KEY` secret grants read-only access.
 - A setting changed in the Cloudflare dashboard is overwritten by the next `npm run deploy`; change it in `wrangler.jsonc` instead. Secrets are never touched by a deploy.
 
 ## Local development

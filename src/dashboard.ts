@@ -3,8 +3,9 @@ import template from '../report-template.html';
 import { alertsEnabled, keyAlert } from './alerts';
 import { anthropicStatus, discovery, maybeDiscover } from './discover';
 import { checkOpenAI, reasonFor } from './openai';
-import { maybeUpdateOpenAIPrices, OPENAI_PRICING_URL, openaiPriceFor, openaiPriceState } from './openai-pricing';
-import { estimateCost, maybeUpdatePrices, priceFor, priceState, PRICING_URL } from './pricing';
+import { maybeReconcileOpenAI, openaiBackgroundCounts } from './openai-background';
+import { maybeUpdateOpenAIPrices, OPENAI_PRICING_URL, openaiPriceCatalog, openaiPriceFor, openaiPriceState } from './openai-pricing';
+import { claudePriceCatalog, estimateCost, maybeUpdatePrices, priceFor, priceState, PRICING_URL } from './pricing';
 import {
   addDays, allKeys, backends, classify, creditBackAt, cycleStart, DAY_MS, error, errorDetails, json, keyLabel, keyOrder,
   keyState, loadOutOfCredit, monthlyCredit, nextRenewalAfter, OPENAI_SLOT, sameSecret, setOutOfCredit, spendCap,
@@ -241,6 +242,11 @@ export async function dashboardData(env: Env, now: number) {
     rows: rows.map((r) => [r.day, r.slot, r.client, r.app, r.model, r.requests, r.errors, r.input_tokens, r.output_tokens,
       r.cache_creation_input_tokens, r.cache_read_input_tokens, Math.round(r.est_cost_usd * 1e6) / 1e6]),
     prices,
+    modelPrices: [
+      ...(keys.some((b) => b.provider === 'anthropic') ? claudePriceCatalog() : []),
+      ...(keys.some((b) => b.provider === 'openai') ? openaiPriceCatalog() : []),
+    ],
+    gptBackground: await openaiBackgroundCounts(env),
     // One row per UTC hour with usage: [hour 'YYYY-MM-DDTHH', requests, cost]; the page maps it to local time.
     hours: hourly.map((h) => [h.hour, h.requests, Math.round(h.est_cost_usd * 1e6) / 1e6]),
     cap: { limit: spendCap(env), spent24h },
@@ -319,7 +325,7 @@ async function dataResponse(env: Env, now: number, fresh: boolean): Promise<Resp
 /** The dashboard page (/ and the older /dashboard) and its data (/dashboard/data, /dashboard/check). Public unless
  * the DASHBOARD_KEY secret is set: then the link carries ?key=<DASHBOARD_KEY> once and an HttpOnly cookie signs
  * the browser in. Either way it only reads usage and key status; API requests always need a gateway key. */
-export async function handleDashboard(request: Request, env: Env, url: URL): Promise<Response> {
+export async function handleDashboard(request: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
   const dashboardKey = env.DASHBOARD_KEY?.trim();
   const isPage = url.pathname === '/' || url.pathname === '/dashboard';
   if (dashboardKey) {
@@ -343,7 +349,11 @@ export async function handleDashboard(request: Request, env: Env, url: URL): Pro
   // The dashboard used to live at /dashboard: send such links and bookmarks to /.
   if (url.pathname === '/dashboard' && request.method === 'GET') return toDashboard(url, dashboardKey);
   if (url.pathname === '/' && request.method === 'GET') return new Response(template, { headers: PAGE_HEADERS });
-  if (url.pathname === '/dashboard/data' && request.method === 'GET') return dataResponse(env, Date.now(), false);
+  if (url.pathname === '/dashboard/data' && request.method === 'GET') {
+    const now = Date.now();
+    ctx.waitUntil(maybeReconcileOpenAI(env, now));
+    return dataResponse(env, now, false);
+  }
   if (url.pathname === '/dashboard/check' && request.method === 'POST') {
     // "Check keys now", shared by everyone: at most one real check per cooldown, however often it is pressed.
     // The cooldown is judged from this instance's cached data first, so repeated presses don't even read the database.

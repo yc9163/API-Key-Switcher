@@ -28,6 +28,10 @@
     // Most the gateway may spend in any rolling 24 hours; further requests get a 429 until spending ages out.
     // A runaway guard ("0" = no cap). Phone alerts at 80% and 100% when the NTFY_TOPIC secret is set.
     "DAILY_SPEND_CAP_USD": "100",
+    // Names of existing gateway keys permitted to read all usage and status. Keep "local" for Windows sync.
+    // A separate read-only GATEWAY_READ_KEY secret can also be used for those two endpoints.
+    "GATEWAY_USAGE_READERS": "local",
+    // Optional per-key cap example: "APP_DAILY_SPEND_CAP_USD_TRAVELSCAPE": "10",
     // The GPT key (secret OPENAI_API_KEY), served in OpenAI's format at /openai/v1/...: the day of the month its
     // monthly credit expires (UTC, "0" = unknown) and the credit it gets each month ("0" = unknown: spend is shown
     // without a meter). Edit, then run: npx wrangler deploy

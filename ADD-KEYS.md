@@ -28,6 +28,8 @@ Cloudflare Worker 名字：`claude-multi-key-gateway`
 - **生效：**保存后几秒内就能用，不用重新部署，也不用改代码。
 - **数量：**免费版每个 Worker 最多 64 个变量加 secret，现在用了约 21 个。
 - **共用花费上限：**所有 gateway key 加起来，每 24 小时最多花 `DAILY_SPEND_CAP_USD`（现在是 $100）。超过以后网关会返回 429，等较早的花费移出 24 小时窗口后自动恢复。
+- **单个 app 的花费上限：**例如在 `wrangler.jsonc` 加 `"APP_DAILY_SPEND_CAP_USD_TABLET": "10"` 后部署，`tablet` key 按最近 24 小时估算花费单独限制，Claude 和 GPT 合计。达到上限后，其他 app 仍可用各自的额度。
+- **读取明细：**`local` key 可以继续运行同步和状态脚本。要发一个只读 key，可以单独设置 `GATEWAY_READ_KEY` secret。
 
 ### 生成一个随机的 key 值
 

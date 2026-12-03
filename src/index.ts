@@ -12,14 +12,15 @@ import { keyAlert } from './alerts';
 import { checkKeys, creditReturnHint, cycleStartFor, describeHealth, handleDashboard, maybeCheckKeys } from './dashboard';
 import { maybeDiscover } from './discover';
 import { handleOpenAI } from './openai';
+import { maybeReconcileOpenAI } from './openai-background';
 import { maybeUpdateOpenAIPrices } from './openai-pricing';
 import { maybeUpdatePrices } from './pricing';
 import {
-  backends, classify, cooldownUntil, creditBackAt, error, errorDetails, gatewayKeys, json, keyLabel, keyOrder, keyState,
+  backends, canReadGatewayUsage, classify, cooldownUntil, creditBackAt, error, errorDetails, gatewayKeys, json, keyLabel, keyOrder, keyState,
   loadOutOfCredit, openaiBackend, openaiOrigin, OUT_OF_CREDIT, sameSecret, setOutOfCredit, upstreamOrigin,
   type Backend, type Env,
 } from './shared';
-import { capMessage, overSpendCap, readHealth, saveHealth, saveUsage, usageRows } from './store';
+import { checkSpendLimit, readHealth, saveHealth, saveUsage, usageRows } from './store';
 import { emptyUsage, meteredStream, requestModel, usageFromJson } from './usage';
 
 const MAX_BODY_BYTES = 32_000_000; // Anthropic's own Messages API request limit.
@@ -89,7 +90,7 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === '/health' && request.method === 'GET') return json({ status: 'ok' });
     if (url.pathname === '/' || url.pathname === '/dashboard' || url.pathname.startsWith('/dashboard/')) {
-      return handleDashboard(request, env, url);
+      return handleDashboard(request, env, ctx, url);
     }
     const isStatus = url.pathname === '/gateway/status';
     const isUsage = url.pathname === '/gateway/usage';
@@ -98,21 +99,24 @@ export default {
     if (!method) return error(404, 'Unsupported path. Supported: POST /v1/messages, POST /v1/messages/count_tokens, GET /v1/models, /openai/v1/... (OpenAI format), GET /gateway/status, GET /gateway/usage.');
     if (request.method !== method) return error(405, 'Method not allowed.');
     const allowed = gatewayKeys(env);
-    if (allowed.length === 0) return error(503, 'Gateway is not configured.');
+    const readKey = env.GATEWAY_READ_KEY?.trim();
+    if (!allowed.length && (!(isStatus || isUsage) || !readKey)) return error(503, 'Gateway is not configured.');
     // SDKs typically send x-api-key; also accept standard Bearer for convenience.
     const bearer = request.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1] ?? '';
     const provided = (request.headers.get('x-api-key') ?? bearer).trim();
     let client: string | null = null;
     for (const g of allowed) if (sameSecret(provided, g.key)) client = g.name; // Check all; no early exit.
-    if (!provided || client === null) return error(401, 'Invalid gateway key.');
-    if (isUsage) return usageRows(env, url);
+    const readOnly = !!readKey && sameSecret(provided, readKey);
+    if (!provided || (client === null && !readOnly)) return error(401, 'Invalid gateway key.');
     const now = Date.now();
-    const keys = backends(env, now);
-    if (isStatus) {
+    if (isUsage || isStatus) {
+      if (!readOnly && (client === null || !canReadGatewayUsage(env, client))) return error(403, 'Gateway usage read permission required.');
+      if (isUsage) return usageRows(env, url);
       await loadOutOfCredit(env);
       keyState.loadedAt = now;
-      return status(env, keys, now, { gateway_keys: allowed.map((g) => g.name), your_gateway_key: client });
+      return status(env, backends(env, now), now, { gateway_keys: allowed.map((g) => g.name), your_gateway_key: readOnly ? 'read-only' : client });
     }
+    if (client === null || readOnly) return error(403, 'This key only has gateway usage read permission.');
     if (now - keyState.loadedAt > KEY_STATE_REFRESH_MS) {
       keyState.loadedAt = now;
       ctx.waitUntil(loadOutOfCredit(env)); // This request uses the current view; later ones see the refresh.
@@ -121,13 +125,16 @@ export default {
     ctx.waitUntil(maybeUpdatePrices(env, now)); // Keeps the price tables current (pricing pages read at most daily).
     ctx.waitUntil(maybeUpdateOpenAIPrices(env, now));
     ctx.waitUntil(maybeDiscover(env, now, cycleStartFor(now))); // Models per key, cost-report access (daily).
+    ctx.waitUntil(maybeReconcileOpenAI(env, now));
     if (isOpenAI) return handleOpenAI(request, env, ctx, url, client, now);
+    const keys = backends(env, now);
     if (keys.length === 0) return error(503, 'No Anthropic backends configured.');
     const metered = url.pathname === '/v1/messages'; // count_tokens and models are free.
     // Spending cap over the rolling 24 hours, shared with GPT requests.
-    if (metered && await overSpendCap(env, ctx, now)) {
-      return new Response(JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message: capMessage(env) } }),
-        { status: 429, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'retry-after': '900' } });
+    const limit = metered ? await checkSpendLimit(env, ctx, now, client) : null;
+    if (limit) {
+      return new Response(JSON.stringify({ type: 'error', error: { type: limit.status === 429 ? 'rate_limit_error' : 'gateway_error', message: limit.message } }),
+        { status: limit.status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'retry-after': limit.status === 429 ? '900' : '30' } });
     }
     const incomingVersion = request.headers.get('anthropic-version');
     if (!incomingVersion) return error(400, 'anthropic-version header is required.');
@@ -228,5 +235,6 @@ export default {
   /** For a cron trigger, if one is added to wrangler.jsonc (the account's free cron slots are in use today). */
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(checkKeys(env, Date.now()));
+    ctx.waitUntil(maybeReconcileOpenAI(env, Date.now()));
   },
 };

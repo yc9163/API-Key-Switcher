@@ -27,6 +27,7 @@ const RESPONSES_USAGE = { input_tokens: 12000, input_tokens_details: { cached_to
   output_tokens_details: { reasoning_tokens: 200 }, total_tokens: 12800 };
 const CHAT_USAGE = { prompt_tokens: 1200, completion_tokens: 300, total_tokens: 1500,
   prompt_tokens_details: { cached_tokens: 200 }, completion_tokens_details: { reasoning_tokens: 0 } };
+const backgroundResponses = new Map();
 
 function openai(req, res, url, request, json) {
   const key = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
@@ -63,9 +64,14 @@ function openai(req, res, url, request, json) {
   if (path === '/v1/responses') {
     // A long reply: response.completed repeats it, so its line is longer than the tail the gateway keeps.
     const text = 'All work and no play. '.repeat(request.stream ? 1500 : 2);
-    const response = (status, usage) => ({ id: 'resp_mock', object: 'response', status, model: `${model}-2026-09-30`,
+    const id = request.background ? `resp_mock_${hits.length}` : 'resp_mock';
+    const response = (status, usage) => ({ id, object: 'response', status, model: `${model}-2026-09-30`,
       output: status === 'completed' ? [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }] : [],
-      service_tier: tier, tools: [], usage, metadata: {} });
+      service_tier: tier, tools: [], usage, metadata: {}, background: !!request.background });
+    if (request.background) {
+      backgroundResponses.set(id, { response, polls: 0 });
+      if (!request.stream) return json(200, response('queued', null), headers);
+    }
     if (!request.stream) return json(200, response('completed', RESPONSES_USAGE), headers);
     res.writeHead(200, { ...headers, 'content-type': 'text/event-stream' });
     const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
@@ -74,6 +80,13 @@ function openai(req, res, url, request, json) {
     send('response.completed', { response: response('completed', RESPONSES_USAGE) });
     res.end();
     return;
+  }
+  const match = req.method === 'GET' ? /^\/v1\/responses\/(resp_mock_\d+)$/.exec(path) : null;
+  if (match) {
+    const job = backgroundResponses.get(match[1]);
+    if (!job) return fail(404, 'invalid_request_error', 'not_found', 'No such response.');
+    const ready = job.polls++ > 0;
+    return json(200, job.response(ready ? 'completed' : 'in_progress', ready ? RESPONSES_USAGE : null), headers);
   }
   if (path === '/v1/responses/input_tokens') return json(200, { object: 'response.input_tokens', input_tokens: 12 }, headers);
   return fail(404, 'invalid_request_error', 'not_found', `mock: no route for ${req.method} ${url.pathname}`);

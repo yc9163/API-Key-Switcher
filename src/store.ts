@@ -2,7 +2,7 @@
  * tracking must never break or slow down an API request. */
 import { capAlert } from './alerts';
 import { estimateCost } from './pricing';
-import { error, json, spendCap, spendState, spendWindowStart, utcDay, utcHour, type Env, type HealthState } from './shared';
+import { clientSpendCap, error, json, spendCap, spendState, spendWindowStart, utcDay, utcHour, type Env, type HealthState } from './shared';
 import type { Usage } from './usage';
 
 const SPEND_REFRESH_MS = 60_000;
@@ -22,40 +22,47 @@ export interface HealthResult {
 
 /** Adds one request to usage_daily, the per day / key slot / gateway key / app / model totals the dashboard reads. */
 export function dailyUpsert(db: D1Database, day: string, slot: number, client: string, app: string | null,
-  model: string | null, isError: boolean, u: Usage, cost: number): D1PreparedStatement {
+  model: string | null, isError: boolean, u: Usage, cost: number, pendingId: string | null = null): D1PreparedStatement {
   return db.prepare(`INSERT INTO usage_daily (day, slot, client, app, model, requests, errors, input_tokens, output_tokens,
         cache_creation_input_tokens, cache_read_input_tokens, est_cost_usd)
-      VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?9, ?10, ?11)
+      SELECT ?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?9, ?10, ?11 WHERE ${pendingCondition(12)}
       ON CONFLICT (day, slot, client, app, model) DO UPDATE SET requests = requests + 1, errors = errors + ?6,
         input_tokens = input_tokens + ?7, output_tokens = output_tokens + ?8,
         cache_creation_input_tokens = cache_creation_input_tokens + ?9,
         cache_read_input_tokens = cache_read_input_tokens + ?10, est_cost_usd = est_cost_usd + ?11`)
     .bind(day, slot, client, app ?? '', model ?? '', isError ? 1 : 0, u.input_tokens, u.output_tokens,
-      u.cache_creation_input_tokens, u.cache_read_input_tokens, cost);
+      u.cache_creation_input_tokens, u.cache_read_input_tokens, cost, pendingId);
 }
 
-export async function saveUsage(env: Env, startedAt: number, o: Outcome): Promise<void> {
+const pendingCondition = (param: number): string =>
+  `(?${param} IS NULL OR EXISTS (SELECT 1 FROM openai_background WHERE id = ?${param} AND state = 'pending'))`;
+
+export async function saveUsage(env: Env, startedAt: number, o: Outcome, pendingId: string | null = null): Promise<void> {
   const db = env.USAGE_DB;
   if (!db) return;
   const u = o.usage;
   const cost = o.status === 200 ? (o.cost !== undefined ? o.cost : estimateCost(u)) : 0;
   try {
-    // One transaction: the request row and its daily total land together or not at all.
-    await db.batch([
+    // The pending guard and state change are in the same transaction as all three accounting writes.
+    const results = await db.batch([
       db.prepare(`INSERT INTO usage (ts, slot, organization_id, model, status, error_type, stream, completed,
           input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens, failovers, duration_ms,
           request_id, usage_json, app, client, est_cost_usd)
-        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)`)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19
+        WHERE ${pendingCondition(20)}`)
         .bind(new Date(startedAt).toISOString(), o.slot, o.organizationId, u.model, o.status, o.errorType,
           o.stream ? 1 : 0, o.completed ? 1 : 0, u.input_tokens, u.output_tokens, u.cache_creation_input_tokens,
           u.cache_read_input_tokens, o.failovers, Date.now() - startedAt, o.requestId, u.raw ? JSON.stringify(u.raw) : null,
-          o.app, o.client, cost),
-      dailyUpsert(db, utcDay(startedAt), o.slot, o.client, o.app, u.model, o.status !== 200, u, cost ?? 0),
-      db.prepare(`INSERT INTO usage_hourly (hour, requests, errors, est_cost_usd) VALUES (?1, 1, ?2, ?3)
+          o.app, o.client, cost, pendingId),
+      dailyUpsert(db, utcDay(startedAt), o.slot, o.client, o.app, u.model, o.status !== 200, u, cost ?? 0, pendingId),
+      db.prepare(`INSERT INTO usage_hourly (hour, requests, errors, est_cost_usd)
+          SELECT ?1, 1, ?2, ?3 WHERE ${pendingCondition(4)}
           ON CONFLICT (hour) DO UPDATE SET requests = requests + 1, errors = errors + ?2, est_cost_usd = est_cost_usd + ?3`)
-        .bind(utcHour(startedAt), o.status !== 200 ? 1 : 0, cost ?? 0),
+        .bind(utcHour(startedAt), o.status !== 200 ? 1 : 0, cost ?? 0, pendingId),
+      ...(pendingId ? [db.prepare("UPDATE openai_background SET state = ?2 WHERE id = ?1 AND state = 'pending'")
+        .bind(pendingId, cost === null ? 'unavailable' : 'settled')] : []),
     ]);
-    spendState.spent += cost ?? 0;
+    if (results[0].meta.changes && utcHour(startedAt) >= spendWindowStart(Date.now())) spendState.spent += cost ?? 0;
   } catch {
     // Usage tracking must never break a request.
   }
@@ -96,6 +103,22 @@ export async function overSpendCap(env: Env, ctx: ExecutionContext, now: number)
 }
 
 export const capMessage = (env: Env): string => `Gateway spending cap reached: about $${spendState.spent.toFixed(2)} spent in the last 24 hours (cap $${spendCap(env).toFixed(2)}). Requests resume as older spending leaves the 24-hour window.`;
+
+export async function checkSpendLimit(env: Env, ctx: ExecutionContext, now: number, client: string) {
+  if (await overSpendCap(env, ctx, now)) return { status: 429, code: 'gateway_spending_cap', message: capMessage(env) };
+  const cap = clientSpendCap(env, client);
+  if (!cap) return null;
+  try {
+    if (!env.USAGE_DB) throw new Error('Usage database unavailable');
+    const row = await env.USAGE_DB.prepare(`SELECT COALESCE(SUM(est_cost_usd), 0) AS spent
+        FROM usage WHERE client = ?1 AND ts >= ?2`).bind(client, spendWindowStart(now)).first<{ spent: number }>();
+    if ((row?.spent ?? 0) < cap) return null;
+    return { status: 429, code: 'app_spending_cap',
+      message: `Spending cap reached for gateway key "${client}" ($${cap} per 24 hours). Requests resume as older spending leaves the window.` };
+  } catch {
+    return { status: 503, code: 'app_budget_unavailable', message: 'Could not check this gateway key’s spending cap. Try again shortly.' };
+  }
+}
 
 export function healthUpsert(db: D1Database, h: HealthResult, checkedAt: number): D1PreparedStatement {
   // Limits and workspace keep their last known values when a result doesn't carry them (e.g. an error response).

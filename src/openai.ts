@@ -2,13 +2,15 @@
  * gateway's keys and spending cap, usage recorded like Claude's (slot OPENAI_SLOT) and the same dashboard and alerts.
  * It is a separate entry point, not a fallback: Claude requests never go to it. Never logs prompts, keys or replies. */
 import { keyAlert } from './alerts';
+import { pendingOpenAIResponse, readOpenAIResponse, settleOpenAIBackground, trackOpenAIBackground } from './openai-background';
 import { estimateOpenAICost } from './openai-pricing';
 import {
   classify, creditBackAt, errorDetails, keyLabel, keyState, openaiBackend, openaiOrigin, setOutOfCredit,
   type Backend, type Env,
 } from './shared';
-import { capMessage, overSpendCap, saveHealth, saveUsage, type HealthResult } from './store';
-import { emptyUsage, meteredStream, openaiSse, openaiUsageFromJson, requestModel, withStreamUsage } from './usage';
+import { checkSpendLimit, saveHealth, saveUsage, type HealthResult } from './store';
+import { emptyUsage, meteredStream, openaiBackgroundWindow, openaiSse, openaiUsageFromJson, requestModel,
+  watchOpenAIResponseCreated, withStreamUsage } from './usage';
 
 const MAX_BODY_BYTES = 32_000_000;
 // Paths under /openai, their method, and whether they are billed per token (and so recorded and capped).
@@ -27,7 +29,7 @@ const PASS_HEADERS = ['content-type', 'x-request-id', 'retry-after', 'openai-pro
 
 /** An error in OpenAI's format, which OpenAI SDKs parse. */
 export function openaiError(status: number, message: string, code = 'gateway_error', extra: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify({ error: { message, type: code === 'gateway_spending_cap' ? 'rate_limit_error' : 'gateway_error', param: null, code } }),
+  return new Response(JSON.stringify({ error: { message, type: status === 429 ? 'rate_limit_error' : 'gateway_error', param: null, code } }),
     { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...extra } });
 }
 
@@ -72,9 +74,8 @@ export async function handleOpenAI(request: Request, env: Env, ctx: ExecutionCon
   if (request.method !== route.method) return openaiError(405, 'Method not allowed.', 'method_not_allowed');
   const b = openaiBackend(env, now);
   if (!b) return openaiError(503, 'No OpenAI key is configured on the gateway (OPENAI_API_KEY).', 'not_configured');
-  if (route.metered && await overSpendCap(env, ctx, now)) {
-    return openaiError(429, capMessage(env), 'gateway_spending_cap', { 'retry-after': '900' });
-  }
+  const limit = route.metered ? await checkSpendLimit(env, ctx, now, client) : null;
+  if (limit) return openaiError(limit.status, limit.message, limit.code, { 'retry-after': limit.status === 429 ? '900' : '30' });
   let body: ArrayBuffer | null = null;
   if (request.method === 'POST') {
     body = await request.arrayBuffer();
@@ -120,22 +121,44 @@ export async function handleOpenAI(request: Request, env: Env, ctx: ExecutionCon
   outHeaders.set('cache-control', 'no-store');
   outHeaders.set('x-gateway-backend', keyLabel(b.slot).toLowerCase());
   let responseBody: BodyInit | null = errorText ?? upstream.body;
+  const contentType = upstream.headers.get('content-type') ?? '';
+  const retrieve = request.method === 'GET' ? /^\/v1\/responses\/(resp_[\w-]+)$/.exec(path) : null;
+  if (retrieve && errorText === null && contentType.includes('application/json')) {
+    const pending = await pendingOpenAIResponse(env, retrieve[1]);
+    if (pending) {
+      responseBody = await upstream.text();
+      ctx.waitUntil(settleOpenAIBackground(env, pending, readOpenAIResponse(responseBody)));
+    }
+  }
   if (route.metered) {
     const outcome = {
       slot: b.slot, organizationId, status: upstream.status, errorType: errorText === null ? null : errorDetails(errorText).type,
       failovers: 0, requestId: upstream.headers.get('x-request-id'), app, client,
     };
-    const isStream = (upstream.headers.get('content-type') ?? '').includes('text/event-stream');
+    const isStream = contentType.includes('text/event-stream');
+    const window = path === '/v1/responses' && errorText === null ? openaiBackgroundWindow(body) : null;
     if (errorText === null && isStream && upstream.body) {
       const upstreamBody = upstream.body;
+      let tracked: Promise<void> | undefined;
+      const watch = window ? watchOpenAIResponseCreated((id) => {
+        tracked = trackOpenAIBackground(env, now, id, fallbackModel, window, { ...outcome, stream: true });
+        ctx.waitUntil(tracked);
+      }) : undefined;
       ctx.waitUntil(new Promise<void>((resolve) => {
         responseBody = meteredStream(upstreamBody, fallbackModel, (usage, completed) =>
-          resolve(saveUsage(env, now, { ...outcome, stream: true, completed, usage, cost: estimateOpenAICost(usage) })), openaiSse);
+          resolve(tracked ?? saveUsage(env, now, { ...outcome, stream: true, completed, usage, cost: estimateOpenAICost(usage) })),
+        openaiSse, watch);
       }));
     } else {
       if (errorText === null) responseBody = await upstream.text();
-      const usage = errorText === null ? openaiUsageFromJson(responseBody as string, fallbackModel) : emptyUsage(fallbackModel);
-      ctx.waitUntil(saveUsage(env, now, { ...outcome, stream: false, completed: true, usage, cost: estimateOpenAICost(usage) }));
+      const background = window ? readOpenAIResponse(responseBody as string) : null;
+      if (window && background) {
+        const model = typeof background.model === 'string' ? background.model : fallbackModel;
+        ctx.waitUntil(trackOpenAIBackground(env, now, background.id, model, window, { ...outcome, stream: false }, background));
+      } else {
+        const usage = errorText === null ? openaiUsageFromJson(responseBody as string, fallbackModel) : emptyUsage(fallbackModel);
+        ctx.waitUntil(saveUsage(env, now, { ...outcome, stream: false, completed: true, usage, cost: estimateOpenAICost(usage) }));
+      }
     }
   }
   return new Response(responseBody, { status: upstream.status, headers: outHeaders });

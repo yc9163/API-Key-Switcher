@@ -28,10 +28,10 @@ keeping the ones in use in a password manager just saves replacing them.
 Only the owner's accounts have access. To add a second maintainer, invite them to the Cloudflare account (Manage
 Account → Members) and as a collaborator on the GitHub repository.
 
-## Current state (2026-11-25)
+## Current state (2026-12-03)
 
 - Gateway and public dashboard: https://claude-multi-key-gateway.yunkangchen2017.workers.dev/
-- D1 `claude-usage`, id `8ceef542-1ceb-494c-9153-233b464e6a02`, all migrations up to `0007` applied.
+- D1 `claude-usage`, id `8ceef542-1ceb-494c-9153-233b464e6a02`, all migrations up to `0008` applied.
 - The same Cloudflare account holds the owner's other projects (D1 databases `dayhelper`, `avalon-roundtable`,
   `soniq-agent`, `manyou-data`, and other Workers that use all 5 free cron slots). Don't touch them.
 
@@ -147,6 +147,9 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - **$100 rolling-24-hour cap (owner's choice).** A runaway guard, not a budget.
 - **A key that Anthropic says is out of credit shows a full meter**, with a note that some credit was used outside the
   gateway (owner's request), even when the gateway's own estimate is lower.
+- **The dashboard shows projected unused credit as an overall estimate.** Each key row shows cycle spend and its renewal date.
+- **Per-key budgets are optional.** Use `APP_DAILY_SPEND_CAP_USD_<NAME>` for an app. `GATEWAY_USAGE_READERS` includes `local` for Windows sync. A dedicated `GATEWAY_READ_KEY` can also read usage and status.
+- **GPT background usage is settled once**, using the original caller metadata. The dashboard shows pending and unavailable costs, estimated available credit, and provider base prices. Migration `0008` adds the background response table and the index for app budgets.
 - **UTC days everywhere**, matching the Console and when credit expires.
 - **Scripts have their own `local` gateway key.** Rotating `main` once silently broke the automatic sync for a week.
 - **Only token counts and costs are recorded**, never prompts or replies. Phone alerts are in Chinese.
@@ -180,8 +183,8 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - Some of the owner's traffic has no `x-gateway-app` header: a Haiku app that pre-warms a 10–24K-token prompt cache every
   few minutes. Tagging it would split it out on the dashboard. Its refresh interval should stay under 5 minutes, or each
   warm-up writes the cache again.
-- GPT: OpenAI's Costs API (`/v1/organization/costs`) would give exact GPT spend, but needs an Admin key (`sk-admin-…`);
-  not built. Background-mode responses are recorded without usage. Images, audio, files and batches aren't passed
+- GPT: OpenAI's Costs API (`/v1/organization/costs`) would give exact GPT spend, but needs an Admin key (`sk-admin-…`).
+  Images, audio, files and batches aren't passed
   through. A second GPT key would need slots 101+ and failover between them.
 - Offered but not built:
   - a phone reminder a few days before a key renews with much credit left, so it gets used;
@@ -202,3 +205,4 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - **2026-11-11:** code published to GitHub, with the local mock, tests, DEVELOPMENT.md and this handover.
 - **2026-11-19:** GPT (OpenAI) key support: `/openai/v1` entry point, OpenAI prices read daily, GPT on the dashboard
   and in alerts (deployed that day; GPT credit settings deployed 2026-11-25).
+- **2026-12-03:** deployed app budgets, restricted usage reads, GPT background reconciliation, and the dashboard's available credit and model prices. Applied D1 migration `0008`.

@@ -7,6 +7,7 @@
 #   sk-openai-good   the GPT key (out of credit while the mock's gptBroke is on)
 GATEWAY_KEY=local-dev-gateway-key
 GATEWAY_KEY_PHONE=local-dev-phone-key
+GATEWAY_READ_KEY=local-dev-read-key
 ANTHROPIC_KEY_1=sk-good-one
 ANTHROPIC_KEY_2=sk-broke
 ANTHROPIC_KEY_3=sk-revoked
@@ -20,4 +21,5 @@ NTFY_SERVER=http://127.0.0.1:8798/__ntfy
 
 # Optional, to try other paths:
 # DAILY_SPEND_CAP_USD=0.05
+# APP_DAILY_SPEND_CAP_USD_PHONE=0.05
 # DASHBOARD_KEY=local-dev-dashboard-key

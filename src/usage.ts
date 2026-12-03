@@ -110,7 +110,8 @@ export class SseUsageScanner {
 
 /** Passes a response stream through unchanged, reporting usage once it ends or the client disconnects. */
 export function meteredStream(body: ReadableStream<Uint8Array>, fallbackModel: string | null,
-  onDone: (usage: Usage, completed: boolean) => void, parse: SseParser = anthropicSse): ReadableStream<Uint8Array> {
+  onDone: (usage: Usage, completed: boolean) => void, parse: SseParser = anthropicSse,
+  onChunk?: (chunk: Uint8Array) => void): ReadableStream<Uint8Array> {
   const reader = body.getReader();
   const scanner = new SseUsageScanner(fallbackModel, parse);
   let finished = false;
@@ -129,6 +130,7 @@ export function meteredStream(body: ReadableStream<Uint8Array>, fallbackModel: s
           return;
         }
         scanner.push(value);
+        onChunk?.(value);
         controller.enqueue(value);
       } catch (err) {
         finish(false);
@@ -177,6 +179,55 @@ export function openaiUsageFromJson(text: string, fallbackModel: string | null):
   } catch {
     return emptyUsage(fallbackModel);
   }
+}
+
+/** Background options are read only for Responses creates that ask for background execution. */
+export function openaiBackgroundWindow(body: ArrayBuffer | null): string | null {
+  if (!body) return null;
+  const text = new TextDecoder().decode(body);
+  if (!/"background"\s*:\s*true/.test(text) && !text.includes('\\u00')) return null;
+  try {
+    const request = JSON.parse(text);
+    if (request?.background !== true) return null;
+    const window = request.background_options?.completion_window;
+    return window === '2h' || window === '8h' ? window : 'soonest';
+  } catch {
+    return null;
+  }
+}
+
+/** Capture the ID from the initial response.created event, before the client can disconnect or start polling. */
+export function watchOpenAIResponseCreated(onId: (id: string) => void): (chunk: Uint8Array) => void {
+  const decoder = new TextDecoder();
+  let prefix = '';
+  let remaining = EDGE_BYTES;
+  return (chunk) => {
+    if (!remaining) return;
+    const bytes = chunk.subarray(0, remaining);
+    remaining -= bytes.byteLength;
+    prefix += decoder.decode(bytes, { stream: true });
+    // An echoed field may make this event longer than the kept prefix. Read the early ID when possible.
+    const match = /^data: *\{\s*"type"\s*:\s*"response\.created"\s*,\s*"response"\s*:\s*\{\s*"id"\s*:\s*"(resp_[\w-]+)"/m.exec(prefix);
+    let id = match?.[1];
+    if (!id) {
+      for (const line of prefix.split('\n').slice(0, -1)) {
+        if (!line.startsWith('data:') || !line.includes('"response.created"')) continue;
+        try {
+          const event = JSON.parse(line.slice(5));
+          if (event.type === 'response.created' && typeof event.response?.id === 'string' && /^resp_[\w-]+$/.test(event.response.id)) {
+            id = event.response.id;
+            break;
+          }
+        } catch {
+          // Keep looking for the created event within the bounded prefix.
+        }
+      }
+    }
+    if (!id) return;
+    remaining = 0;
+    prefix = '';
+    onId(id);
+  };
 }
 
 /** The JSON object that starts at text[start] ('{'), or null if it is cut off. */

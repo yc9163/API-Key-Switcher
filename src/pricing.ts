@@ -53,6 +53,15 @@ export function priceFor(model: string): number[] | null {
   return lookup(model)?.find((tier) => tier.over === 0)?.p ?? null;
 }
 
+export function claudePriceCatalog() {
+  return Object.entries(table()).flatMap(([model, tiers]) => {
+    const base = tiers.find((tier) => tier.over === 0)?.p;
+    if (!base) return [];
+    const [input, cacheWriteShort, cacheWriteLong, cacheRead, output] = base;
+    return [{ model, provider: 'Claude', input, output, cacheRead, cacheWriteShort, cacheWriteLong }];
+  });
+}
+
 interface RawUsage {
   cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number };
   speed?: string;

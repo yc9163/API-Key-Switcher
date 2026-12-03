@@ -131,7 +131,7 @@
   .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; color: var(--text-secondary); }
   /* Keys: one row per key on wide screens, a small card per key on phones */
   .keylist { padding: 6px 20px; }
-  .krow { display: grid; grid-template-columns: minmax(150px, 1.1fr) minmax(170px, 1.5fr) minmax(110px, 0.9fr) minmax(100px, 0.8fr) minmax(70px, 0.6fr) minmax(120px, 1fr);
+  .krow { display: grid; grid-template-columns: minmax(150px, 1.1fr) minmax(170px, 1.5fr) minmax(110px, 0.9fr) minmax(70px, 0.6fr) minmax(120px, 1fr);
           gap: 4px 16px; align-items: center; padding: 11px 0; border-bottom: 1px solid var(--grid); font-size: 13px; }
   .krow:last-child { border-bottom: 0; }
   .krow.khead { color: var(--text-secondary); font-weight: 600; font-size: 12px; padding: 8px 0; border-bottom-color: var(--baseline); }
@@ -145,7 +145,7 @@
   @media (max-width: 760px) {
     .keylist { padding: 4px 14px; }
     .krow.khead { display: none; }
-    .krow { grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+    .krow { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; }
     .krow .kname, .krow .kused { grid-column: 1 / -1; }
     .krow [data-label]::before { content: attr(data-label); display: block; color: var(--text-muted); font-size: 11px; font-weight: 400; }
     .krow .num { text-align: left; }
@@ -237,6 +237,11 @@
     <h3 id="errors-title">Recent errors</h3>
     <div class="table-wrap" id="errors"></div>
   </section>
+  <section class="card" aria-labelledby="model-prices-title">
+    <h3 id="model-prices-title">Model prices</h3>
+    <p class="sub">Base prices in USD per million tokens. Claude cache writes are 5 minutes and 1 hour. OpenAI cache writes are 30 minutes and 12 hours. Service tiers and long context can change the price.</p>
+    <div class="table-wrap" id="model-prices"></div>
+  </section>
   <p class="footnote"><span id="alerts-note"></span> <span id="cost-note"></span> <span id="pricing-note">Amounts are estimates from Anthropic's published prices</span> for traffic through the gateway only; the Console's (and OpenAI's) Billing page has each organization's exact balance. Days are UTC, matching the credit expiry dates.</p>
 </main>
 </div>
@@ -315,6 +320,7 @@ const DATA = /*__DATA__*/null;
   const isOutOfCredit = (k) => !!k.outOfCreditUntil || !!(k.health && k.health.state === 'out_of_credit');
   // Spend this cycle: Anthropic's exact figure when its cost report accepts the key, else the gateway's estimate.
   const spentOf = (k) => (k.exactCycleCost !== null && k.exactCycleCost !== undefined ? k.exactCycleCost : k.cycleToDate);
+  const remainingCredit = (k) => isOutOfCredit(k) ? 0 : Math.max(0, k.credit - spentOf(k));
   function keyStatus(k) {
     const h = k.health;
     const code = h && h.httpStatus ? ` (${h.httpStatus})` : '';
@@ -337,23 +343,24 @@ const DATA = /*__DATA__*/null;
   // Spend the recent daily pace from the soonest-expiring credit first (as the gateway does) and record
   // what is left in each key when it renews: that credit expires unused. Claude and GPT credit are projected
   // separately, each with its own pace: a Claude request can't use GPT credit, and the other way round.
-  function project(D) {
-    const perSlot = {};
+  function projectedUnused(D, statuses) {
     let total = null;
     for (const provider of ['anthropic', 'openai']) {
       const keys = D.keys.filter((k) => (k.provider || 'anthropic') === provider && k.renewDay && k.nextRenewal && k.credit);
+      if (!keys.length) continue;
+      const routable = keys.filter((k) => isOutOfCredit(k) || statuses.get(k.slot).kind !== 'critical');
+      const blocked = keys.filter((k) => !routable.includes(k)).reduce((sum, k) => sum + remainingCredit(k), 0);
       const burn = D.burnByProvider ? D.burnByProvider[provider] || 0 : provider === 'anthropic' ? D.burnPerDay : 0;
-      const part = projectGroup(D, keys, burn);
-      if (part) { Object.assign(perSlot, part); total = (total || 0) + Object.values(part).reduce((a, b) => a + b, 0); }
+      total = (total ?? 0) + blocked + projectGroup(D, routable, burn);
     }
-    return { perSlot, total };
+    return total;
   }
   function projectGroup(D, group, burnPerDay) {
     const keys = group.map((k) => ({
       slot: k.slot, renewDay: k.renewDay, credit: k.credit, renew: parseDay(k.nextRenewal), unused: null,
-      remaining: isOutOfCredit(k) ? 0 : Math.max(0, k.credit - spentOf(k)),
+      remaining: remainingCredit(k),
     }));
-    if (!keys.length) return null;
+    if (!keys.length) return 0;
     const end = Math.max(...keys.map((k) => k.renew));
     for (let t = parseDay(D.todayUtc), first = true; t < end; t += DAY, first = false) {
       for (const k of keys) {
@@ -370,9 +377,7 @@ const DATA = /*__DATA__*/null;
         if (spend <= 0) break;
       }
     }
-    const perSlot = {};
-    for (const k of keys) perSlot[k.slot] = k.unused === null ? k.remaining : k.unused;
-    return perSlot;
+    return keys.reduce((sum, k) => sum + (k.unused ?? k.remaining), 0);
   }
 
   // ---------- Usage rows, ranges and grouping ----------
@@ -565,13 +570,15 @@ const DATA = /*__DATA__*/null;
 
   // ---------- Render ----------
   function renderCredit() {
-    const proj = project(D);
     const statuses = new Map(D.keys.map((k) => [k.slot, keyStatus(k)]));
+    const projected = projectedUnused(D, statuses);
     const down = D.keys.filter((k) => statuses.get(k.slot).kind === 'critical');
     const warn = D.keys.filter((k) => statuses.get(k.slot).kind === 'warning');
     const counted = D.keys.filter((k) => k.renewDay && k.credit); // keys whose renewal day and credit are set
-    const left = counted.reduce((a, k) => a + (isOutOfCredit(k) ? 0 : Math.max(0, k.credit - spentOf(k))), 0);
-    const pool = counted.reduce((a, k) => a + k.credit, 0);
+    const available = counted.filter((k) => statuses.get(k.slot).kind !== 'critical');
+    const left = available.reduce((sum, k) => sum + remainingCredit(k), 0);
+    const pool = available.reduce((sum, k) => sum + k.credit, 0);
+    const blocked = counted.filter((k) => !available.includes(k)).reduce((sum, k) => sum + remainingCredit(k), 0);
     const claude = D.keys.filter((k) => !isGpt(k));
     const hasGpt = D.keys.some(isGpt);
 
@@ -624,8 +631,11 @@ const DATA = /*__DATA__*/null;
     }
 
     const capFill = capHit ? 'var(--critical)' : capNear ? 'var(--warning)' : 'var(--meter-fill)';
-    const capTile = tile('Last 24 hours', usd(cap.spent24h),
-      cap.limit ? `${pct(capShare)} of the ${usd(cap.limit)} spending cap` : 'no spending cap set');
+    const bg = D.gptBackground || {};
+    const capDetails = [cap.limit ? `${pct(capShare)} of the ${usd(cap.limit)} spending cap` : 'no spending cap set'];
+    if (bg.pending) capDetails.push(`GPT pending billing: ${bg.pending}`);
+    if (bg.unavailable) capDetails.push(`GPT costs unavailable: ${bg.unavailable}`);
+    const capTile = tile('Last 24 hours', usd(cap.spent24h), capDetails.join(' · '));
     if (cap.limit) capTile.append(el('div', { class: 'meter', role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': cap.limit,
       'aria-valuenow': cap.spent24h.toFixed(2), 'aria-label': 'Spending in the last 24 hours against the cap', style: 'margin-top:10px' },
       el('div', { style: `width:${Math.min(100, capShare * 100)}%;background:${capFill}` })));
@@ -635,16 +645,19 @@ const DATA = /*__DATA__*/null;
     if (dated.length) {
       const next = dated.map((k) => k.nextRenewal).sort()[0];
       const group = dated.filter((k) => k.nextRenewal === next).sort((a, b) => a.slot - b.slot);
-      const leftNext = group.reduce((a, k) => a + (isOutOfCredit(k) ? 0 : Math.max(0, k.credit - spentOf(k))), 0);
+      const leftNext = group.filter((k) => available.includes(k)).reduce((sum, k) => sum + remainingCredit(k), 0);
+      const blockedNext = group.reduce((sum, k) => sum + remainingCredit(k), 0) - leftNext;
       const daysToGo = Math.max(0.25, (parseDay(next) - Date.parse(D.generatedAt)) / DAY);
       const names = group.map((k) => keyName(k.slot)).join(', ');
-      nextTile = tile('Next credit renewal', fmtDay(parseDay(next)), leftNext >= 0.01
+      const renewalDetail = leftNext >= 0.01
         ? `${names}: ${usd(leftNext)} left, expiring in ${daysToGo < 1 ? 'under a day' : `${Math.round(daysToGo)} day${Math.round(daysToGo) === 1 ? '' : 's'}`}. About ${usd(leftNext / daysToGo)}/day would use it all.`
-        : `${names}: credit fully used.`);
+        : `${names}: no available credit.`;
+      nextTile = tile('Next credit renewal', fmtDay(parseDay(next)),
+        blockedNext > 0 ? `${renewalDetail} ${usd(blockedNext)} on unavailable keys.` : renewalDetail);
     }
     $('credit-kpis').replaceChildren(
-      tile('Credit left this cycle', usd(left), `of ${usd(pool)} across ${counted.length} key${counted.length === 1 ? '' : 's'}`),
-      tile('Projected to expire unused', proj.total === null ? '—' : usd(proj.total), `if spending stays at ${usd(D.burnPerDay)}/day (7-day average)`),
+      tile('Available credit (est.)', usd(left), `of ${usd(pool)} across ${available.length} key${available.length === 1 ? '' : 's'}${blocked > 0 ? ` · ${usd(blocked)} on unavailable keys` : ''}`),
+      tile('Projected to expire unused', projected === null ? '—' : usd(projected), `if spending stays at ${usd(D.burnPerDay)}/day (7-day average)`),
       nextTile,
       capTile,
     );
@@ -674,7 +687,7 @@ const DATA = /*__DATA__*/null;
     // One row per key (a small card on phones).
     const head = el('div', { class: 'krow khead', 'aria-hidden': 'true' },
       el('div', {}, 'Key'), el('div', {}, 'Used this cycle'), el('div', {}, 'Renews'),
-      el('div', { class: 'num' }, 'Projected unused'), el('div', { class: 'num' }, 'Today'), el('div', {}, 'Last check'));
+      el('div', { class: 'num' }, 'Today'), el('div', {}, 'Last check'));
     $('keys').replaceChildren(head, ...[...D.keys].sort((a, b) => a.slot - b.slot).map((k) => {
       const st = statuses.get(k.slot);
       // Out of credit: the meter is full whatever the gateway's own estimate says, because the rest of the credit
@@ -711,7 +724,6 @@ const DATA = /*__DATA__*/null;
             'aria-label': `${keyName(k.slot)} credit used` }, el('div', { style: `width:${width}%` })) : null),
         el('div', { 'data-label': 'Renews' }, k.renewDay
           ? `${fmtDay(parseDay(k.nextRenewal))} · in ${k.daysLeft} day${k.daysLeft === 1 ? '' : 's'}` : 'not set'),
-        el('div', { class: 'num', 'data-label': 'Projected unused' }, k.renewDay && k.credit ? usd(proj.perSlot[k.slot] ?? 0) : '—'),
         el('div', { class: 'num', 'data-label': 'Today' }, usd(k.today)),
         el('div', { 'data-label': 'Last check' }, checkText),
         message ? el('p', { class: 'kmsg' }, message) : null);
@@ -929,12 +941,28 @@ const DATA = /*__DATA__*/null;
     }
   }
 
+  function renderModelPrices() {
+    const prices = D.modelPrices ?? (D.models || []).flatMap((m) => m.price ? [{
+      model: m.id, provider: 'Claude', input: m.price[0], output: m.price[4],
+      cacheRead: m.price[3], cacheWriteShort: m.price[1], cacheWriteLong: m.price[2],
+    }] : []);
+    const amount = (value) => value == null ? '—' : usd(value);
+    $('model-prices').replaceChildren(prices.length ? table(
+      [{ label: 'Provider' }, { label: 'Model' }, { label: 'Input', num: true }, { label: 'Cached input', num: true },
+       { label: 'Cache write (short)', num: true }, { label: 'Cache write (long)', num: true }, { label: 'Output', num: true }],
+      [...prices].sort((a, b) => a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model)).map((p) =>
+        [p.provider, el('span', { class: 'mono' }, p.model), amount(p.input), amount(p.cacheRead),
+          amount(p.cacheWriteShort), amount(p.cacheWriteLong), amount(p.output)]))
+      : el('div', { class: 'empty' }, 'No model prices recorded.'));
+  }
+
   function render(data) {
     D = data;
     renderCredit();
     renderUsage();
     renderModels();
     renderErrors();
+    renderModelPrices();
   }
 
   let resizeTimer;

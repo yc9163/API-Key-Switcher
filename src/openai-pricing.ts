@@ -89,6 +89,11 @@ export function openaiPriceFor(model: string): number[] | null {
   return [input, r[3] ?? input, r[4] ?? r[3] ?? input, r[2] ?? input, r[1] ?? 0];
 }
 
+export function openaiPriceCatalog() {
+  return Object.entries(table().tiers.standard ?? {}).map(([model, [input, output, cacheRead, cacheWriteShort, cacheWriteLong]]) =>
+    ({ model, provider: 'OpenAI', input, output, cacheRead, cacheWriteShort, cacheWriteLong }));
+}
+
 interface Details { cache_write_tokens_details?: { ttl_30m_tokens?: number; ttl_12h_tokens?: number } }
 interface RawUsage { service_tier?: string; input_tokens_details?: Details; prompt_tokens_details?: Details }
 
