@@ -28,7 +28,7 @@ keeping the ones in use in a password manager just saves replacing them.
 Only the owner's accounts have access. To add a second maintainer, invite them to the Cloudflare account (Manage
 Account → Members) and as a collaborator on the GitHub repository.
 
-## Current state (2026-12-03)
+## Current state (2026-12-09)
 
 - Gateway and public dashboard: https://claude-multi-key-gateway.yunkangchen2017.workers.dev/
 - D1 `claude-usage`, id `8ceef542-1ceb-494c-9153-233b464e6a02`, all migrations up to `0008` applied.
@@ -41,16 +41,15 @@ Six Claude Max 20x accounts, each its own Console organization with $200 of API 
 the end of the cycle with no rollover. Each organization is Start tier: 4,000 RPM, 2M input and 400K output tokens per
 minute on Claude Opus 5.5, and a $500/month Console spend cap. All six could use the same 13 models at the last check.
 
-**Keys 1 and 4 have been invalid since 2026-11-19** (Anthropic answers 401 "invalid x-api-key"; the other four work and
-Claude requests fail over to them). The owner is to create new keys in organizations `acbf2d93` and `66fd0cb1` and
-put them with `npx wrangler secret put ANTHROPIC_KEY_1` / `_4`. Update this paragraph once they work again.
+Keys 1 and 4 were replaced on 2026-12-09 with keys from two new accounts (the old ones answered 401 from
+2026-11-19), with new renewal days.
 
 | Slot | Credit renews (day of month, UTC) | Organization (first 8 characters) |
 |---|---|---|
-| 1 | 9 | `acbf2d93` |
+| 1 | 28 | `8710c762` |
 | 2 | 9 | `41dba6f8` |
 | 3 | 23 | `222b3a46` |
-| 4 | 23 | `66fd0cb1` |
+| 4 | 27 | `66e1c693` |
 | 5 | 27 | `ee483867` |
 | 6 | 24 | `01d4ae70` |
 
@@ -205,4 +204,5 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - **2026-11-11:** code published to GitHub, with the local mock, tests, DEVELOPMENT.md and this handover.
 - **2026-11-19:** GPT (OpenAI) key support: `/openai/v1` entry point, OpenAI prices read daily, GPT on the dashboard
   and in alerts (deployed that day; GPT credit settings deployed 2026-11-25).
+- **2026-12-09:** keys 1 and 4 replaced (new accounts, renewing on the 28th and 27th).
 - **2026-12-03:** deployed app budgets, restricted usage reads, GPT background reconciliation, and the dashboard's available credit and model prices. Applied D1 migration `0008`.

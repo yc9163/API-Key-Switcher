@@ -12,10 +12,10 @@
     // Day of the month each key slot's monthly API credit expires: the day in the expiry date shown in
     // Console > Billing > Promotional credits (UTC). The key whose credit expires soonest is used first.
     // 0 = unknown (used after every dated key). Edit, then run: npx wrangler deploy
-    "CREDIT_EXPIRY_DAY_1": "9",
+    "CREDIT_EXPIRY_DAY_1": "28",
     "CREDIT_EXPIRY_DAY_2": "9",
     "CREDIT_EXPIRY_DAY_3": "23",
-    "CREDIT_EXPIRY_DAY_4": "23",
+    "CREDIT_EXPIRY_DAY_4": "27",
     "CREDIT_EXPIRY_DAY_5": "27",
     "CREDIT_EXPIRY_DAY_6": "24",
     // Credit each key receives per billing cycle (Max 20x: $200), for the dashboard's "used of" meters.
