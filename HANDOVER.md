@@ -70,7 +70,7 @@ Added to the code on 2026-11-19: one OpenAI key, served separately in OpenAI's f
 | `local` | `GATEWAY_KEY_LOCAL` | The PowerShell scripts on the first PC (`gateway-keys\local.txt`) |
 | `phone` | `GATEWAY_KEY_PHONE` | The owner's phone (`gateway-keys\phone.txt` on the first PC) |
 | `travelscape` | `GATEWAY_KEY_TRAVELSCAPE` | An app of the owner's; the value isn't stored on the first PC |
-| `kaggle` | `GATEWAY_KEY_KAGGLE` | The owner's Kaggle notebooks (created 2026-12-16; `gateway-keyskaggle.txt` on the first PC) |
+| `kaggle` | `GATEWAY_KEY_KAGGLE` | The owner's Kaggle notebooks (created 2026-12-16; `gateway-keys\kaggle.txt` on the first PC) |
 
 All 13 secrets: `ANTHROPIC_KEY_1`–`6`, `GATEWAY_KEY`, `GATEWAY_KEY_LOCAL`, `GATEWAY_KEY_PHONE`,
 `GATEWAY_KEY_TRAVELSCAPE`, `GATEWAY_KEY_KAGGLE`, `NTFY_TOPIC`, `OPENAI_API_KEY`. `DASHBOARD_KEY` is deliberately
