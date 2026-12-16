@@ -28,7 +28,7 @@ keeping the ones in use in a password manager just saves replacing them.
 Only the owner's accounts have access. To add a second maintainer, invite them to the Cloudflare account (Manage
 Account → Members) and as a collaborator on the GitHub repository.
 
-## Current state (2026-12-09)
+## Current state (2026-12-16)
 
 - Gateway and public dashboard: https://claude-multi-key-gateway.yunkangchen2017.workers.dev/
 - D1 `claude-usage`, id `8ceef542-1ceb-494c-9153-233b464e6a02`, all migrations up to `0008` applied.
@@ -59,7 +59,7 @@ Requests go to the key whose credit expires soonest, so the order rotates throug
 ### GPT (OpenAI) key
 
 Added to the code on 2026-11-19: one OpenAI key, served separately in OpenAI's format at `/openai/v1` (README, "GPT
-(OpenAI) key"). $100 of credit a month, renewing on the 17th (UTC); auto-recharge is off. The owner added the
+(OpenAI) key"). $200 of credit a month ($100 until 2026-12-16), renewing on the 17th (UTC); auto-recharge is off. The owner added the
 `OPENAI_API_KEY` secret on 2026-11-19.
 
 ### Gateway keys
@@ -204,5 +204,6 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - **2026-11-11:** code published to GitHub, with the local mock, tests, DEVELOPMENT.md and this handover.
 - **2026-11-19:** GPT (OpenAI) key support: `/openai/v1` entry point, OpenAI prices read daily, GPT on the dashboard
   and in alerts (deployed that day; GPT credit settings deployed 2026-11-25).
+- **2026-12-16:** GPT credit raised to $200 a month.
 - **2026-12-09:** keys 1 and 4 replaced (new accounts, renewing on the 28th and 27th).
 - **2026-12-03:** deployed app budgets, restricted usage reads, GPT background reconciliation, and the dashboard's available credit and model prices. Applied D1 migration `0008`.

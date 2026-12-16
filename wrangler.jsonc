@@ -36,7 +36,7 @@
     // monthly credit expires (UTC, "0" = unknown) and the credit it gets each month ("0" = unknown: spend is shown
     // without a meter). Edit, then run: npx wrangler deploy
     "OPENAI_CREDIT_EXPIRY_DAY": "17",
-    "OPENAI_MONTHLY_CREDIT_USD": "100",
+    "OPENAI_MONTHLY_CREDIT_USD": "200",
     // Model the GPT key check sends a one-token embedding request to (about $0.00000002 per check).
     "OPENAI_CHECK_MODEL": "text-embedding-3-small",
     // This Worker's address, used as the link in phone notifications.
