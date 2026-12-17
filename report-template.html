@@ -748,9 +748,7 @@ const DATA = /*__DATA__*/null;
           el('div', {}, el('span', { class: 'amount' }, usd(used)), el('span', { class: 'muted' }, k.credit ? ` of ${usd(k.credit)}` : ' (credit not set)')),
           k.credit ? el('div', { class: 'meter', role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': k.credit, 'aria-valuenow': used.toFixed(2),
             'aria-label': `${keyName(k.slot)} credit used` }, el('div', { style: `width:${width}%` })) : null),
-        el('div', { 'data-label': gc ? 'Next credit' : 'Renews' }, gc && k.nextRenewal
-          ? `+${usd(gc.monthly)} on ${fmtDay(parseDay(k.nextRenewal))} · in ${k.daysLeft} day${k.daysLeft === 1 ? '' : 's'}`
-          : k.renewDay ? `${fmtDay(parseDay(k.nextRenewal))} · in ${k.daysLeft} day${k.daysLeft === 1 ? '' : 's'}` : 'not set'),
+        el('div', { 'data-label': 'Renews' }, k.renewDay && k.nextRenewal ? `${fmtDay(parseDay(k.nextRenewal))} · in ${k.daysLeft} day${k.daysLeft === 1 ? '' : 's'}` : 'not set'),
         el('div', { class: 'num', 'data-label': 'Today' }, usd(k.today)),
         el('div', { 'data-label': 'Last check' }, checkText),
         message ? el('p', { class: 'kmsg' }, message) : null);
