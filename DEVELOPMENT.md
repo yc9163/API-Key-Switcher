@@ -11,7 +11,7 @@ For what the gateway does and how to use it, see [README.md](README.md).
 4. The response is passed through. Streams go through `meteredStream` (`src/usage.ts`), which keeps only the first and last 16 KB to read the token counts; non-streaming bodies are parsed whole.
 5. In the background (`ctx.waitUntil`) the request is recorded (`src/store.ts`: `usage`, `usage_daily`, `usage_hourly`), and periodic jobs run when due: key checks, the price refreshes, model discovery.
 6. `/openai/v1/...` goes to `src/openai.ts` instead: same gateway keys and spending cap, then the one OpenAI key (no failover; it is never a fallback for Claude). It is recorded with slot `100` (`OPENAI_SLOT`), priced with `src/openai-pricing.ts`, and shown on the dashboard as "GPT".
-7. `/gemini/...` goes to `src/gemini.ts` the same way, with the Gemini key (slot `200`, `GEMINI_SLOT`, priced with `src/gemini-pricing.ts`). It also stops billed requests once the cycle's estimated spend reaches `GEMINI_MONTHLY_CREDIT_USD`, counted in memory as well as in D1, because Google charges the card past promotional credit.
+7. `/gemini/...` goes to `src/gemini.ts` the same way, with the Gemini key (slot `200`, `GEMINI_SLOT`, priced with `src/gemini-pricing.ts`). It also stops billed requests once the Gemini credit balance (`src/gemini-credit.ts`: monthly grants that each last a year, soonest-expiring spent first) reaches $0, with today's spend counted in memory as well as in D1, because Google charges the card past promotional credit.
 
 Nothing that records or checks is allowed to fail or slow down a request: every D1 write and outside call is best effort and wrapped in `try`.
 
@@ -29,6 +29,7 @@ Nothing that records or checks is allowed to fail or slow down a request: every 
 | `src/openai-pricing.ts` | OpenAI price table (refreshed daily from OpenAI's pricing page, built-in fallback) and cost estimate |
 | `src/gemini.ts` | The Gemini entry point (`/gemini/...`, native and OpenAI-compatible): routes, passthrough, the credit stop, recording, the Gemini key check |
 | `src/gemini-pricing.ts` | Gemini price table (refreshed daily from Google's pricing page, built-in fallback) and cost estimate |
+| `src/gemini-credit.ts` | The Gemini credit balance: replays monthly grants, their one-year expiry and daily spend |
 | `src/dashboard.ts` | Key checks (`max_tokens: 0` probes; a one-token embedding for GPT), dashboard routes (`/`, `/dashboard/data`, `/dashboard/check`) and the data the page renders |
 | `src/discover.ts` | Daily model list and cost-report probe per key; Anthropic status page |
 | `src/alerts.ts` | Phone notifications through ntfy, sent once per change (`alert_state`) |

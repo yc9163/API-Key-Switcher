@@ -1,14 +1,16 @@
 /** Gemini passthrough for one Gemini API key (GEMINI_API_KEY) at /gemini/..., in Google's own formats: the native API
  * (/gemini/v1beta/models/{model}:generateContent and friends, used by the google-genai SDKs) and Google's
  * OpenAI-compatible endpoint (/gemini/v1beta/openai/...). It uses the gateway keys and spending caps, records usage
- * like Claude's (slot GEMINI_SLOT), and stops forwarding billed requests once this cycle's estimated spend reaches the
- * monthly credit: Google keeps charging the billing account's card after promotional credit runs out, so the gateway
- * is the brake. Never a fallback for Claude or GPT requests. Never logs prompts, keys or replies. */
+ * like Claude's (slot GEMINI_SLOT), and stops forwarding billed requests once the credit balance (monthly grants that
+ * each last a year: src/gemini-credit.ts) reaches $0: Google keeps charging the billing account's card after
+ * promotional credit runs out, so the gateway is the brake. Never a fallback for Claude or GPT requests. Never logs
+ * prompts, keys or replies. */
 import { keyAlert } from './alerts';
+import { geminiBalance, parseExtraGrants, type CreditBalance } from './gemini-credit';
 import { estimateGeminiCostForStop } from './gemini-pricing';
 import { openaiError } from './openai';
 import {
-  addDays, classifyGemini, creditBackAt, cycleStart, errorDetails, GEMINI_SLOT, geminiBackend, geminiOrigin, keyLabel,
+  classifyGemini, creditBackAt, errorDetails, GEMINI_SLOT, geminiBackend, geminiOrigin, geminiSince, keyLabel,
   keyState, monthlyCredit, setOutOfCredit, utcDay, type Backend, type Env,
 } from './shared';
 import { checkSpendLimit, saveHealth, saveUsage, type HealthResult } from './store';
@@ -37,50 +39,53 @@ export function geminiError(status: number, message: string, googleStatus: strin
     { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...extra } });
 }
 
-// Per Worker instance: estimated Gemini spend in the current cycle. Loaded from usage_daily before the first billed
-// request, refreshed in the background at most once a minute, and raised locally as this instance prices responses,
-// even when recording them fails (on 2026-12-16 a full database silently disabled the other spending limits).
-const credit = { since: '', spent: 0, loadedAt: 0 };
-
-/** First UTC day the credit stop counts from: the cycle's start, or the last 30 days while no renewal day is set. */
-export const geminiCycleStart = (b: Backend, now: number): string =>
-  b.expiry ? cycleStart(utcDay(now), b.expiry.day) : addDays(utcDay(now), -29);
+// Per Worker instance: Gemini spend per UTC day since the first grant, loaded from usage_daily before the first billed
+// request and refreshed in the background at most once a minute, plus what this instance has priced today. Today counts
+// as the larger of the two, so the stop holds even when recording fails (on 2026-12-16 a full database silently
+// disabled the other spending limits).
+const credit = { since: '', days: [] as Array<[string, number]>, loadedAt: 0, today: '', localToday: 0 };
 
 async function loadCredit(env: Env, since: string): Promise<void> {
   try {
-    const row = await env.USAGE_DB?.prepare('SELECT COALESCE(SUM(est_cost_usd), 0) AS spent FROM usage_daily WHERE slot = ?1 AND day >= ?2')
-      .bind(GEMINI_SLOT, since).first<{ spent: number }>();
-    // Spend only grows within a cycle; keep local additions that the database may not have.
-    if (credit.since === since) credit.spent = Math.max(credit.spent, row?.spent ?? 0);
+    const { results } = await env.USAGE_DB!.prepare(`SELECT day, SUM(est_cost_usd) AS usd FROM usage_daily
+        WHERE slot = ?1 AND day >= ?2 GROUP BY day ORDER BY day`).bind(GEMINI_SLOT, since).all<{ day: string; usd: number }>();
+    if (credit.since === since) credit.days = results.map((r) => [r.day, r.usd]);
   } catch {
-    // Keep the local figure.
+    // Keep the previous figures.
   }
 }
 
-/** True when this cycle's credit is used up (Gemini billed requests stop until it renews). */
-async function creditUsedUp(env: Env, ctx: ExecutionContext, b: Backend, now: number): Promise<boolean> {
-  const limit = monthlyCredit(env, b);
-  if (!limit) return false;
-  const since = geminiCycleStart(b, now);
-  if (credit.since !== since) Object.assign(credit, { since, spent: 0, loadedAt: 0 });
-  if (credit.loadedAt === 0) {
+/** The Gemini credit balance now (grants, expiries and spend replayed from the first grant). */
+export async function geminiCredit(env: Env, ctx: ExecutionContext | null, now: number): Promise<CreditBalance> {
+  const since = geminiSince(env, now);
+  const today = utcDay(now);
+  if (credit.since !== since) Object.assign(credit, { since, days: [], loadedAt: 0 });
+  if (credit.today !== today) Object.assign(credit, { today, localToday: 0 });
+  if (credit.loadedAt === 0 || !ctx) {
     credit.loadedAt = now;
     await loadCredit(env, since);
   } else if (now - credit.loadedAt > CREDIT_REFRESH_MS) {
     credit.loadedAt = now;
     ctx.waitUntil(loadCredit(env, since));
   }
-  return credit.spent >= limit;
+  const days = credit.days.filter(([d]) => d !== today);
+  days.push([today, Math.max(credit.days.find(([d]) => d === today)?.[1] ?? 0, credit.localToday)]);
+  return geminiBalance(since, Math.max(0, Number(env.GEMINI_MONTHLY_CREDIT_USD) || 0), today, days, parseExtraGrants(env.GEMINI_EXTRA_CREDITS));
 }
+
+/** When stopped Gemini requests can resume: the next monthly grant (not "an hour from now" on a grant day, which is
+ * what creditBackAt gives keys whose credit is replaced rather than added). */
+const resumeAt = (balance: CreditBalance | null, b: Backend, now: number): number =>
+  balance?.nextGrant ? Date.parse(`${balance.nextGrant}T00:00:00Z`) : creditBackAt(b, now);
 
 /** Prices one Gemini response, counts it toward the credit stop, and records it. */
 function record(env: Env, now: number, outcome: Parameters<typeof saveUsage>[2], usage: Usage): Promise<void> {
   const cost = outcome.status === 200 ? estimateGeminiCostForStop(usage) : 0;
-  if (cost) credit.spent += cost;
+  if (cost && credit.today === utcDay(now)) credit.localToday += cost;
   return saveUsage(env, now, { ...outcome, usage, cost });
 }
 
-/** A free model list: tells whether the key is valid. (Credit can't be read; the gateway stops at the monthly credit.) */
+/** A free model list: tells whether the key is valid. (Credit can't be read; the gateway keeps its own balance.) */
 export async function checkGemini(env: Env, b: Backend): Promise<HealthResult> {
   let status = 0;
   let text = '';
@@ -98,7 +103,7 @@ export async function checkGemini(env: Env, b: Backend): Promise<HealthResult> {
 /** Why the Gemini key can't be used, for a phone notification. */
 export function geminiReason(h: HealthResult, b: Backend): string {
   switch (h.state) {
-    case 'out_of_credit': return `额度用完了${b.expiry ? `，${b.expiry.date} 续期后恢复` : ''}`;
+    case 'out_of_credit': return `额度用完了${b.expiry ? `，${b.expiry.date} 发放新额度后恢复` : ''}`;
     case 'invalid_key': return `API key 无效或已被撤销（HTTP ${h.httpStatus}）`;
     case 'billing': return `达到 Google 的花费或用量上限（HTTP ${h.httpStatus}）`;
     case 'no_permission': return `没有权限，可能是项目没开 Gemini API 或没绑定结算账号（HTTP ${h.httpStatus}）`;
@@ -116,18 +121,21 @@ export async function handleGemini(request: Request, env: Env, ctx: ExecutionCon
   if (request.method !== route.method) return fail(405, 'Method not allowed.', 'INVALID_ARGUMENT', 'method_not_allowed');
   const b = geminiBackend(env, now);
   if (!b) return fail(503, 'No Gemini key is configured on the gateway (GEMINI_API_KEY).', 'UNAVAILABLE', 'not_configured');
+  let balance: CreditBalance | null = null;
   if (route.metered) {
     const limit = await checkSpendLimit(env, ctx, now, client);
     if (limit) return fail(limit.status, limit.message, 'RESOURCE_EXHAUSTED', limit.code, { 'retry-after': limit.status === 429 ? '900' : '30' });
-    if (await creditUsedUp(env, ctx, b, now)) {
-      const until = b.expiry ? `on ${b.expiry.date}, when it renews` : 'as older spending leaves the 30-day window';
+    balance = monthlyCredit(env, b) || env.GEMINI_EXTRA_CREDITS ? await geminiCredit(env, ctx, now) : null;
+    if (balance && balance.balance <= 0) {
+      const next = balance.nextGrant ? `when the next $${monthlyCredit(env, b)} arrives on ${balance.nextGrant}` : 'when credit is added';
       // Shows on the dashboard and notifies the phone once (one database write, not one per blocked request); the
       // mark clears when a billed request succeeds again.
       if (!keyState.outOfCredit.has(b.slot)) {
-        ctx.waitUntil(setOutOfCredit(env, b.slot, creditBackAt(b, now)));
-        ctx.waitUntil(keyAlert(env, b.slot, true, `本周期约 $${monthlyCredit(env, b)} 的额度已用完，网关已暂停 Gemini 请求，防止扣信用卡${b.expiry ? `（${b.expiry.date} 续期后恢复）` : ''}`));
+        ctx.waitUntil(setOutOfCredit(env, b.slot, resumeAt(balance, b, now)));
+        ctx.waitUntil(keyAlert(env, b.slot, true, `Gemini 额度余额用完了，网关已暂停 Gemini 请求，防止扣信用卡${balance.nextGrant ? `（${balance.nextGrant} 发放新额度后恢复）` : ''}`));
       }
-      return fail(429, `Gateway stopped Gemini requests: about $${credit.spent.toFixed(2)} of this cycle's $${monthlyCredit(env, b)} credit is used. They resume ${until}.`,
+      const over = -balance.balance;
+      return fail(429, `Gateway stopped Gemini requests: the Gemini credit balance is used up (${over < 0.01 ? 'less than $0.01' : `about $${over.toFixed(2)}`} over). They resume ${next}.`,
         'RESOURCE_EXHAUSTED', 'gemini_credit_used', { 'retry-after': '3600' });
     }
   }
@@ -171,7 +179,7 @@ export async function handleGemini(request: Request, env: Env, ctx: ExecutionCon
     const state = classifyGemini(upstream.status, errorText);
     if (state === 'out_of_credit' || state === 'invalid_key' || state === 'billing') {
       const h = { slot: b.slot, state, httpStatus: upstream.status, message: errorDetails(errorText).message, organizationId: null };
-      if (state === 'out_of_credit') ctx.waitUntil(setOutOfCredit(env, b.slot, creditBackAt(b, now)));
+      if (state === 'out_of_credit') ctx.waitUntil(setOutOfCredit(env, b.slot, resumeAt(balance, b, now)));
       ctx.waitUntil(saveHealth(env, h));
       ctx.waitUntil(keyAlert(env, b.slot, true, geminiReason(h, b)));
     }

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { estimateGeminiCost, estimateGeminiCostForStop, geminiPriceFor, geminiPriceState, parseGeminiPricing, plausibleGemini } from '../src/gemini-pricing.ts';
+import { geminiBalance, parseExtraGrants } from '../src/gemini-credit.ts';
 import { classifyGemini, errorDetails, providedGatewayKey } from '../src/shared.ts';
 import { geminiSse, geminiUsageFromJson, SseUsageScanner, type Usage } from '../src/usage.ts';
 
@@ -131,4 +132,33 @@ test('gateway key on /gemini paths: x-goog-api-key or ?key=, besides the usual h
   assert.equal(key('/gemini/v1beta/openai/chat/completions', { authorization: 'Bearer gw-c' }), 'gw-c');
   assert.equal(key('/v1/messages', { 'x-goog-api-key': 'gw-a' }), '');
   assert.equal(key('/v1/messages?key=gw-b', { 'x-api-key': 'gw-d' }), 'gw-d');
+});
+
+test('Gemini credit: monthly grants carry over, spending takes the soonest-expiring first', () => {
+  const b = geminiBalance('2026-12-17', 100, '2027-02-20', [['2026-12-20', 30], ['2027-01-20', 150]]);
+  // Dec grant 100 - 30 = 70; Jan 20 spends 150: Dec's 70, then 80 of Jan's; Feb 17 adds 100 -> 20 + 100.
+  assert.equal(b.balance, 120);
+  assert.deepEqual(b.grants.map((g) => [g.granted, g.left]), [['2026-12-17', 0], ['2027-01-17', 20], ['2027-02-17', 100]]);
+  assert.equal(b.grants[0].expires, '2027-12-17');
+  assert.equal(b.nextGrant, '2027-03-17');
+  // On a grant day the new grant already counts, and the next one is a month away.
+  const today = geminiBalance('2026-12-17', 100, '2026-12-17', []);
+  assert.equal(today.balance, 100);
+  assert.equal(today.nextGrant, '2027-01-17');
+});
+
+test('Gemini credit: grants expire a year later, overspending goes negative, carried-in credit and short months', () => {
+  const year = geminiBalance('2026-01-17', 100, '2027-01-20', []);
+  assert.equal(year.expired, 100); // the first grant expired on 2027-01-17
+  assert.equal(year.balance, 1200); // 13 grants, one of them gone
+  assert.equal(geminiBalance('2026-12-17', 100, '2026-12-18', [['2026-12-18', 250]]).balance, -150);
+  // Credit from before the first counted grant is spent first when it expires sooner.
+  const extras = parseExtraGrants('50@2027-01-10, junk, 0@2027-02-01, 20 @ 2027-06-30');
+  assert.deepEqual(extras, [{ amount: 50, expires: '2027-01-10' }, { amount: 20, expires: '2027-06-30' }]);
+  const withExtras = geminiBalance('2026-12-17', 100, '2026-12-20', [['2026-12-19', 60]], extras);
+  assert.deepEqual(withExtras.grants.map((g) => g.left), [0, 10, 100]); // 50 (exp Jan 10) then 10 of the 20 (exp Jun 30)
+  assert.equal(withExtras.balance, 110);
+  // A grant day past the end of a month lands on the month's last day.
+  assert.equal(geminiBalance('2027-01-31', 100, '2027-02-27', []).nextGrant, '2027-02-28');
+  assert.equal(geminiBalance('2027-01-31', 100, '2027-03-01', []).nextGrant, '2027-03-31');
 });

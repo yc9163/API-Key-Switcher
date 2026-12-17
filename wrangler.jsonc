@@ -40,10 +40,13 @@
     "OPENAI_MONTHLY_CREDIT_USD": "200",
     // Model the GPT key check sends a one-token embedding request to (about $0.00000002 per check).
     "OPENAI_CHECK_MODEL": "text-embedding-3-small",
-    // The Gemini key (secret GEMINI_API_KEY), served in Google's formats at /gemini/...: the day of the month its
-    // credit renews (UTC; "0" = unknown: the last 30 days are counted) and its credit per cycle. The gateway stops
-    // Gemini requests once this cycle's estimated spend reaches the credit, because Google keeps charging the card.
-    "GEMINI_CREDIT_EXPIRY_DAY": "17",
+    // The Gemini key (secret GEMINI_API_KEY), served in Google's formats at /gemini/.... Google adds
+    // GEMINI_MONTHLY_CREDIT_USD every month on the day of GEMINI_CREDIT_SINCE (the first grant counted) and each grant
+    // expires a year later, so unused credit carries over. The gateway keeps that balance (soonest-expiring credit spent
+    // first) and stops Gemini requests at $0, because Google would charge the card. Credit that was already there before
+    // GEMINI_CREDIT_SINCE goes in GEMINI_EXTRA_CREDITS as "amount@expiry", e.g. "100@2027-11-17, 40@2027-10-17".
+    "GEMINI_CREDIT_SINCE": "2026-12-17",
+    "GEMINI_EXTRA_CREDITS": "",
     "GEMINI_MONTHLY_CREDIT_USD": "100",
     // This Worker's address, used as the link in phone notifications.
     "PUBLIC_URL": "https://claude-multi-key-gateway.yunkangchen2017.workers.dev"

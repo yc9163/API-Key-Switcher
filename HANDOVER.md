@@ -67,8 +67,10 @@ Added to the code on 2026-11-19: one OpenAI key, served separately in OpenAI's f
 
 ### Gemini key
 
-Added on 2026-12-17: one Gemini key at `/gemini` (README, "Gemini key"), $100 of credit a month, renewing on the
-17th (UTC). The gateway stops billed Gemini requests at the credit. The owner added the `GEMINI_API_KEY` secret on
+Added on 2026-12-17: one Gemini key at `/gemini` (README, "Gemini key"). Google adds $100 on the 17th of every
+month and each grant expires a year later, so unused credit carries over (the owner, 2026-12-17). The gateway keeps
+that balance from the first grant counted (`GEMINI_CREDIT_SINCE` "2026-12-17", assumed to be the first) and stops
+billed Gemini requests at $0. If there was credit from before, it goes in `GEMINI_EXTRA_CREDITS`. The owner added the `GEMINI_API_KEY` secret on
 2026-12-17.
 
 ### Gateway keys
@@ -129,8 +131,8 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 | A seventh account | Code change: `SLOTS` and `Env` in `src/shared.ts`, a `CREDIT_EXPIRY_DAY_7` in `wrangler.jsonc`, then test against the mock |
 | Give an app, device or person access | Add a gateway key: [ADD-KEYS.md](ADD-KEYS.md), part 1. Revoke it by deleting the secret |
 | Rotate `main` | `npx wrangler secret put GATEWAY_KEY`, then update the apps that use it |
-| Gemini requests get `429 RESOURCE_EXHAUSTED` "Gateway stopped Gemini requests" | This cycle's $100 is used (estimated). It resumes at the renewal day, or as old spend leaves the 30-day window while no day is set. To allow more, raise `GEMINI_MONTHLY_CREDIT_USD` and deploy; anything past Google's credit is charged to the card |
-| Gemini's renewal day becomes known, or its key changes | `GEMINI_CREDIT_EXPIRY_DAY` in `wrangler.jsonc` and deploy; `npx wrangler secret put GEMINI_API_KEY`. [ADD-KEYS.md](ADD-KEYS.md), part 4 |
+| Gemini requests get `429 RESOURCE_EXHAUSTED` "Gateway stopped Gemini requests" | The estimated balance is used up. It resumes when the next monthly grant arrives. If Google's billing page shows more credit than the dashboard (say, credit from before 2026-12-17), add it as `GEMINI_EXTRA_CREDITS` and deploy; anything past Google's credit is charged to the card |
+| Gemini's grant amount or day changes, or its key changes | `GEMINI_MONTHLY_CREDIT_USD` / `GEMINI_CREDIT_SINCE` in `wrangler.jsonc` and deploy; `npx wrangler secret put GEMINI_API_KEY`. [ADD-KEYS.md](ADD-KEYS.md), part 4 |
 | The GPT key runs out of credit | GPT requests fail with OpenAI's `429 credit_balance_exhausted` until its renewal (there is no stand-in); the dashboard and phone say so. Claude is not affected |
 | Replace the GPT key, or its credit or renewal day changes | `npx wrangler secret put OPENAI_API_KEY`; amount and day: `OPENAI_MONTHLY_CREDIT_USD` and `OPENAI_CREDIT_EXPIRY_DAY` in `wrangler.jsonc`, deploy, push. [ADD-KEYS.md](ADD-KEYS.md), part 3 |
 | Alerts on a new phone | Install ntfy and subscribe to the topic on server `ntfy.sh`. The topic name is shown in the ntfy app of a phone that's already subscribed (or in `NTFY_TOPIC.txt` on the first PC); if none has it, make a new random one, `npx wrangler secret put NTFY_TOPIC`, and subscribe every phone to it |
@@ -172,8 +174,9 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
   dashboard and alerts, and is stored as slot `100`.
 - **Gemini is a separate entry point that stops at its credit (owner's choice, 2026-12-17).** Same pattern as GPT
   (slot `200`, `/gemini`, Google's native and OpenAI-compatible formats). Unlike OpenAI, Google keeps charging the card
-  after promotional credit runs out, so the gateway stops billed Gemini requests once its own estimate reaches the
-  monthly credit. That count is also kept in memory, so it holds even when D1 writes fail (see 2026-12-16). Models
+  after promotional credit runs out, so the gateway stops billed Gemini requests once its own estimated balance
+  (monthly grants that each last a year, soonest-expiring spent first) reaches $0. Today's spend is also kept in
+  memory, so the stop holds even when D1 writes fail (see 2026-12-16). Models
   missing from Google's pricing page (24 of the 52 the key could use on 2026-12-17, e.g. gemini-2.5-pro) count at the
   dearest listed rates, so they can't slip past the stop at $0.
 - **Only billed requests clear an out-of-credit mark** for GPT and Gemini: model lists and token counts work without
@@ -234,7 +237,7 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - **2026-11-11:** code published to GitHub, with the local mock, tests, DEVELOPMENT.md and this handover.
 - **2026-11-19:** GPT (OpenAI) key support: `/openai/v1` entry point, OpenAI prices read daily, GPT on the dashboard
   and in alerts (deployed that day; GPT credit settings deployed 2026-11-25).
-- **2026-12-17:** Gemini key support (`/gemini`, credit stop at $100, renewing on the 17th); tested live with the real
+- **2026-12-17:** Gemini key support (`/gemini`, stop at a $0 balance of $100 monthly grants that last a year); tested live with the real
   key (native and OpenAI-compatible). Key 1 replaced again. Key 3's spend lost on 2026-12-16 booked as a
   $178.07 `(manual adjustment)` (Key 3 shows $200 of $200). Live spending cap ($250) copied into `wrangler.jsonc`.
 - **2026-12-16:** GPT credit raised to $200 a month. A Kaggle job ran ~26,000 requests in a day: D1's daily write

@@ -34,8 +34,11 @@ export interface Env {
   OPENAI_CHECK_MODEL?: string; // Model the key check sends a one-token embedding request to.
   // One Gemini key, served at /gemini/... in Google's own formats (native and OpenAI-compatible); never a fallback.
   GEMINI_API_KEY?: string;
-  GEMINI_CREDIT_EXPIRY_DAY?: string; // Day of the month (UTC) its monthly credit renews; "0" or unset = unknown.
-  GEMINI_MONTHLY_CREDIT_USD?: string; // Credit per cycle; the gateway stops Gemini requests once it is used up.
+  // Google adds GEMINI_MONTHLY_CREDIT_USD every month and each grant lasts a year, so unused credit carries over. The
+  // gateway keeps the balance and stops Gemini requests when it reaches $0 (src/gemini-credit.ts).
+  GEMINI_CREDIT_SINCE?: string; // First monthly grant counted (YYYY-MM-DD); its day of the month is the grant day.
+  GEMINI_MONTHLY_CREDIT_USD?: string; // Credit each monthly grant adds.
+  GEMINI_EXTRA_CREDITS?: string; // Credit already there before GEMINI_CREDIT_SINCE: "amount@expiry, ..." (optional).
   USAGE_DB?: D1Database;
   UPSTREAM_ORIGIN?: string; // Local testing only (a mock Anthropic API); unset in production.
   OPENAI_UPSTREAM_ORIGIN?: string; // Local testing only (the mock's OpenAI side); unset in production.
@@ -164,10 +167,15 @@ export function openaiBackend(env: Env, now: number): Backend | null {
   return key ? { slot: OPENAI_SLOT, key, expiry: nextExpiry(Number(env.OPENAI_CREDIT_EXPIRY_DAY ?? 0), now), provider: 'openai' } : null;
 }
 
-/** The Gemini key, if one is configured. Kept out of backends(): Claude requests never fail over to it. */
+/** First Gemini grant the balance counts from: GEMINI_CREDIT_SINCE, or today if it isn't a valid date. */
+export const geminiSince = (env: Env, now: number): string =>
+  /^\d{4}-\d{2}-\d{2}$/.test(env.GEMINI_CREDIT_SINCE?.trim() ?? '') ? env.GEMINI_CREDIT_SINCE!.trim() : utcDay(now);
+
+/** The Gemini key, if one is configured. Kept out of backends(): Claude requests never fail over to it. Its "expiry"
+ * is the next monthly grant, when stopped Gemini requests can resume. */
 export function geminiBackend(env: Env, now: number): Backend | null {
   const key = env.GEMINI_API_KEY?.trim() ?? '';
-  return key ? { slot: GEMINI_SLOT, key, expiry: nextExpiry(Number(env.GEMINI_CREDIT_EXPIRY_DAY ?? 0), now), provider: 'gemini' } : null;
+  return key ? { slot: GEMINI_SLOT, key, expiry: nextExpiry(Number(geminiSince(env, now).slice(8, 10)), now), provider: 'gemini' } : null;
 }
 
 /** Every configured key, Anthropic first: what the dashboard, key checks and alerts cover. */

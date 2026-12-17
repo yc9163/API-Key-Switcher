@@ -3,7 +3,7 @@
 Cloudflare Worker (`claude-multi-key-gateway`) that pools six Anthropic Console API keys (one per Claude Max account,
 each with monthly API credit) behind gateway keys, spends the soonest-expiring credit first, fails over between keys,
 records usage in D1 and serves a public dashboard at `/`. One OpenAI key is served separately in OpenAI's format at
-`/openai/v1`, and one Gemini key in Google's formats at `/gemini` (stopped at its monthly credit); neither is a
+`/openai/v1`, and one Gemini key in Google's formats at `/gemini` (stopped when its carry-over credit balance hits $0); neither is a
 fallback for Claude. Live: https://claude-multi-key-gateway.yunkangchen2017.workers.dev
 
 Start with [HANDOVER.md](HANDOVER.md): where everything lives, the current production state, the runbook, past decisions

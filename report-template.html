@@ -350,7 +350,8 @@ const DATA = /*__DATA__*/null;
   // separately, each with its own pace: a Claude request can't use GPT credit, and the other way round.
   function projectedUnused(D, statuses) {
     let total = null;
-    for (const provider of ['anthropic', 'openai', 'gemini']) {
+    // Gemini is left out: its credit carries over for a year, so nothing expires at the end of a month.
+    for (const provider of ['anthropic', 'openai']) {
       const keys = D.keys.filter((k) => (k.provider || 'anthropic') === provider && k.renewDay && k.nextRenewal && k.credit);
       if (!keys.length) continue;
       const routable = keys.filter((k) => isOutOfCredit(k) || statuses.get(k.slot).kind !== 'critical');
@@ -645,7 +646,7 @@ const DATA = /*__DATA__*/null;
       'aria-valuenow': cap.spent24h.toFixed(2), 'aria-label': 'Spending in the last 24 hours against the cap', style: 'margin-top:10px' },
       el('div', { style: `width:${Math.min(100, capShare * 100)}%;background:${capFill}` })));
     // The credit that renews next, and the daily spend that would use all of it before it expires.
-    const dated = D.keys.filter((k) => k.renewDay && k.nextRenewal && k.credit);
+    const dated = D.keys.filter((k) => k.renewDay && k.nextRenewal && k.credit && !k.geminiCredit);
     let nextTile = tile('Next credit renewal', '—', 'no renewal days set');
     if (dated.length) {
       const next = dated.map((k) => k.nextRenewal).sort()[0];
@@ -709,8 +710,9 @@ const DATA = /*__DATA__*/null;
       const width = k.credit ? Math.min(100, (used / k.credit) * 100) : 0;
       const who = providerName(k);
       let message = null;
+      const gc = k.geminiCredit;
       if (empty && k.provider === 'gemini') {
-        message = `This cycle's Gemini credit is used up (${usd(k.cycleToDate)} estimated through the gateway). The gateway stops Gemini requests at the credit, because Google would otherwise charge the billing account's card.`;
+        message = `The Gemini credit balance is used up. The gateway stops Gemini requests at $0, because Google would otherwise charge the billing account's card${gc && gc.nextGrant ? `; they resume when the next ${usd(gc.monthly)} arrives on ${fmtDay(parseDay(gc.nextGrant))}` : ''}.`;
       } else if (empty) {
         message = outside >= 1
           ? `${who} says this key's credit is used up. ${usd(k.cycleToDate)} of it went through the gateway; about ${usd(outside)} was used outside it (other keys or apps in this organization).`
@@ -719,6 +721,10 @@ const DATA = /*__DATA__*/null;
         message = `${who}: ${k.health.message}`;
       } else if (!k.credit) {
         message = `Monthly credit amount not set (${k.provider === 'gemini' ? 'GEMINI' : 'OPENAI'}_MONTHLY_CREDIT_USD in wrangler.jsonc): spend is shown without a meter.`;
+      } else if (gc) {
+        message = `Balance ${usd(gc.balance)}. Unused credit carries over: each month's ${usd(gc.monthly)} lasts a year` +
+          (gc.soonestExpiry ? `; the soonest ${usd(gc.soonestExpiry.amount)} expires on ${fmtDay(parseDay(gc.soonestExpiry.date))}` : '') +
+          (gc.expired >= 0.01 ? `. ${usd(gc.expired)} has expired unused so far` : '') + '.';
       }
       const checkText = k.health
         ? `${k.health.state === 'ok' ? 'OK' : (HEALTH[k.health.state] || ['', k.health.state])[1]} · ${ago(k.health.checkedAt)}`
@@ -734,9 +740,9 @@ const DATA = /*__DATA__*/null;
           el('div', {}, el('span', { class: 'amount' }, usd(used)), el('span', { class: 'muted' }, k.credit ? ` of ${usd(k.credit)}` : ' (credit not set)')),
           k.credit ? el('div', { class: 'meter', role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': k.credit, 'aria-valuenow': used.toFixed(2),
             'aria-label': `${keyName(k.slot)} credit used` }, el('div', { style: `width:${width}%` })) : null),
-        el('div', { 'data-label': 'Renews' }, k.renewDay
-          ? `${fmtDay(parseDay(k.nextRenewal))} · in ${k.daysLeft} day${k.daysLeft === 1 ? '' : 's'}`
-          : k.provider === 'gemini' ? 'not set · last 30 days counted' : 'not set'),
+        el('div', { 'data-label': 'Renews' }, gc && k.nextRenewal
+          ? `+${usd(gc.monthly)} ${fmtDay(parseDay(k.nextRenewal))} · in ${k.daysLeft} day${k.daysLeft === 1 ? '' : 's'}`
+          : k.renewDay ? `${fmtDay(parseDay(k.nextRenewal))} · in ${k.daysLeft} day${k.daysLeft === 1 ? '' : 's'}` : 'not set'),
         el('div', { class: 'num', 'data-label': 'Today' }, usd(k.today)),
         el('div', { 'data-label': 'Last check' }, checkText),
         message ? el('p', { class: 'kmsg' }, message) : null);

@@ -277,13 +277,13 @@ npx wrangler secret delete OPENAI_API_KEY
 
 网关可以再放 1 个 Gemini 的 API key，入口是 `https://claude-multi-key-gateway.yunkangchen2017.workers.dev/gemini`，用 Google 自己的格式（google-genai SDK），也支持 Google 的 OpenAI 兼容格式。和 Claude、GPT 完全分开，用同样的 gateway key，共用每天的花费上限。
 
-**和 GPT 最大的不同：网关会在额度用完时自动停掉 Gemini。** Google 的赠送额度用完后不会自己停，会接着从结算账号的信用卡扣钱（Postpay）。所以这个周期估算花到 `GEMINI_MONTHLY_CREDIT_USD`（现在是 $100）时，网关就不再转发 Gemini 请求，并推送到手机，直到下个周期。
+**和 GPT 最大的不同：网关会在额度用完时自动停掉 Gemini。** Google 每个月 17 号送 $100，每笔额度一年后才过期，没用完的可以留到后面的月份继续用。网关按这个规则算余额（先用最快过期的那笔）。余额估算到 $0 时，网关就不再转发 Gemini 请求并推送到手机，等下个月新额度到了再恢复。因为 Google 的赠送额度用完后不会自己停，会接着从结算账号的信用卡扣钱（Postpay）。
 
 ### 准备
 
 1. 在 Google AI Studio（aistudio.google.com）→ **API keys** 里，在已经绑定结算账号的项目下创建一个 key。
 2. 在 **Billing** 页面看一下是 Prepay 还是 Postpay。Prepay 的话把 auto-reload（自动充值）关掉；Postpay 的话额度用完会扣卡，靠网关的 $100 停止来兜底。
-3. 记下每个月额度刷新的日子（UTC），知道了就告诉我或填进 `wrangler.jsonc`。
+3. 在 **Billing** 页面看一下现在的额度余额和每笔的过期日期，以后对照仪表盘用。
 
 ### 添加或更换
 
@@ -294,14 +294,15 @@ cd "C:\Users\YunkangChen\Desktop\api\claude-cloudflare-gateway\claude-cloudflare
 npx wrangler secret put GEMINI_API_KEY
 ```
 
-粘贴 Gemini 的 key。额度和刷新日在 `wrangler.jsonc` 里改（都要带引号），改完 `npx wrangler deploy`，再 `git push`：
+粘贴 Gemini 的 key。额度设置在 `wrangler.jsonc` 里改（都要带引号），改完 `npx wrangler deploy`，再 `git push`：
 
 ```jsonc
-"GEMINI_CREDIT_EXPIRY_DAY": "5",
-"GEMINI_MONTHLY_CREDIT_USD": "100",
+"GEMINI_CREDIT_SINCE": "2026-12-17",   // 网关开始算的第一笔额度的日期；它是几号，每月就几号发额度
+"GEMINI_EXTRA_CREDITS": "",             // 在那之前就有的余额："金额@过期日"，例如 "100@2027-11-17, 40@2027-10-17"
+"GEMINI_MONTHLY_CREDIT_USD": "100",     // 每月发多少
 ```
 
-刷新日不知道就先留 `"0"`，网关会按最近 30 天的花费算 $100。
+如果仪表盘上的余额比 Google 账单页上的少（比如 12 月 17 号之前还有没用完的额度），就把那部分按"金额@过期日"填进 `GEMINI_EXTRA_CREDITS`。
 
 ### 在设备上使用
 

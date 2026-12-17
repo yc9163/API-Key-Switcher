@@ -2,7 +2,7 @@
 import template from '../report-template.html';
 import { alertsEnabled, keyAlert } from './alerts';
 import { anthropicStatus, discovery, maybeDiscover } from './discover';
-import { checkGemini, geminiCycleStart, geminiReason } from './gemini';
+import { checkGemini, geminiCredit, geminiReason } from './gemini';
 import { GEMINI_PRICING_URL, geminiPriceCatalog, geminiPriceFor, geminiPriceState, maybeUpdateGeminiPrices } from './gemini-pricing';
 import { checkOpenAI, reasonFor } from './openai';
 import { maybeReconcileOpenAI, openaiBackgroundCounts } from './openai-background';
@@ -187,11 +187,15 @@ export async function dashboardData(env: Env, now: number) {
 
   const checkModel = env.HEALTH_CHECK_MODEL || 'claude-opus-5-5';
   const status = await anthropicStatus(now);
+  // Gemini credit carries over (each monthly grant lasts a year): its row shows the balance, not a monthly cycle.
+  const gem = keys.some((b) => b.provider === 'gemini') ? await geminiCredit(env, null, now) : null;
   const keyData = keys.map((b) => {
     const renewDay = b.expiry?.day ?? null;
-    // Without a renewal day, Gemini shows the last 30 days: the same window its credit stop counts.
-    const start = renewDay ? cycleStart(today, renewDay) : b.provider === 'gemini' ? geminiCycleStart(b, now) : null;
-    const next = renewDay && start ? nextRenewalAfter(start, renewDay) : null;
+    const isGem = b.provider === 'gemini' && gem !== null;
+    const start = renewDay && !isGem ? cycleStart(today, renewDay) : null;
+    const next = isGem ? gem.nextGrant : renewDay && start ? nextRenewalAfter(start, renewDay) : null;
+    const granted = isGem ? gem.grants.reduce((a, g) => a + g.amount, 0) : 0;
+    const expiring = isGem ? gem.grants.find((g) => g.left > 0) : undefined;
     const h = health.get(b.slot);
     const creditBack = keyState.outOfCredit.get(b.slot) ?? 0;
     return {
@@ -203,8 +207,11 @@ export async function dashboardData(env: Env, now: number) {
       cycleStart: start,
       nextRenewal: next,
       daysLeft: next ? Math.round((Date.parse(`${next}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / DAY_MS) : null,
-      credit: monthlyCredit(env, b), // 0 = not set
-      cycleToDate: start ? sum((r) => r.slot === b.slot && r.day >= start) : 0,
+      // Gemini: the unexpired grants and how much of them is used; others: the monthly credit and this cycle's spend.
+      credit: isGem ? granted : monthlyCredit(env, b), // 0 = not set
+      cycleToDate: isGem ? Math.max(0, granted - gem.balance) : start ? sum((r) => r.slot === b.slot && r.day >= start) : 0,
+      geminiCredit: isGem ? { balance: gem.balance, monthly: monthlyCredit(env, b), nextGrant: gem.nextGrant, expired: gem.expired,
+        soonestExpiry: expiring ? { amount: Math.round(expiring.left * 100) / 100, date: expiring.expires } : null } : undefined,
       today: sum((r) => r.slot === b.slot && r.day === today),
       outOfCreditUntil: creditBack > now ? new Date(creditBack).toISOString() : null,
       coolingDown: false,
