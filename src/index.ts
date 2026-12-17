@@ -9,7 +9,7 @@
  * dashboard; every key is re-checked at most every KEY_CHECK_INTERVAL_MINUTES, driven by traffic and dashboard loads.
  * Never logs prompts, API keys, or response bodies.
  */
-import { keyAlert } from './alerts';
+import { downAlert, keyAlert } from './alerts';
 import { checkKeys, creditReturnHint, cycleStartFor, describeHealth, handleDashboard, maybeCheckKeys } from './dashboard';
 import { maybeDiscover } from './discover';
 import { checkGemini, handleGemini } from './gemini';
@@ -193,7 +193,7 @@ export default {
           const h = { slot, state, httpStatus: upstream.status, message: errorDetails(errorText ?? '').message,
             organizationId: upstream.headers.get('anthropic-organization-id') };
           ctx.waitUntil(saveHealth(env, h));
-          ctx.waitUntil(keyAlert(env, slot, true, describeHealth(h, order[i])));
+          ctx.waitUntil(downAlert(env, order[i], state, describeHealth(h, order[i]), now));
         }
         if (!isLast) continue;
       } else if (upstream.ok) {

@@ -124,7 +124,7 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 
 | Situation | What to do |
 |---|---|
-| A key runs out of credit | Nothing. The gateway moves to the next key, the dashboard marks it (full meter, red), the phone gets an alert, and it returns by itself at renewal. If it happens long before renewal, that organization's credit was also used outside the gateway |
+| A key runs out of credit | Nothing. The gateway moves to the next key, the dashboard shows a grey "Used up" with a full meter (no banner, no alert), and it returns by itself at renewal. If it ran out while the gateway had spent under 90% of it, it shows red "Used up elsewhere" and the phone gets an alert: the key or organization was used outside the gateway |
 | Phone alert: credit came back on a different day than configured | That key's renewal day changed. `git pull`, edit `CREDIT_EXPIRY_DAY_N` in `wrangler.jsonc`, `npm run deploy`, update the table above, commit, push |
 | Requests get `429 Gateway spending cap reached` | The $100 per 24 hours is used up. It clears as older spending leaves the window. To spend more on purpose, e.g. before a renewal, `git pull`, raise `DAILY_SPEND_CAP_USD`, deploy, push, and lower it again afterwards |
 | Replace an Anthropic key (revoked, leaked, another account) | `npx wrangler secret put ANTHROPIC_KEY_N`, then "Check keys now" on the dashboard. Console side (turn off auto-reload!): [ADD-KEYS.md](ADD-KEYS.md), part 2 |
@@ -179,6 +179,9 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
   memory, so the stop holds even when D1 writes fail (see 2026-12-16). Models
   missing from Google's pricing page (24 of the 52 the key could use on 2026-12-17, e.g. gemini-2.5-pro) count at the
   dearest listed rates, so they can't slip past the stop at $0.
+- **Running out is not "down" (owner's choice, 2026-12-17).** Credit used up through the gateway is routine: grey "Used up",
+  full meter, no banner, no alert. Down (red, banner, alert) means the key can't be used: invalid or revoked, billing,
+  no permission, or credit gone while the gateway had spent under 90% of it. Gemini's row shows its balance, not a meter.
 - **Only billed requests clear an out-of-credit mark** for GPT and Gemini: model lists and token counts work without
   credit, and used to send a false "back to normal" alert.
 - **Streamed Chat Completions get `stream_options.include_usage` added** when the caller didn't set it; without it

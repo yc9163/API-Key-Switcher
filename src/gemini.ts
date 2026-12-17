@@ -5,7 +5,7 @@
  * each last a year: src/gemini-credit.ts) reaches $0: Google keeps charging the billing account's card after
  * promotional credit runs out, so the gateway is the brake. Never a fallback for Claude or GPT requests. Never logs
  * prompts, keys or replies. */
-import { keyAlert } from './alerts';
+import { downAlert, keyAlert } from './alerts';
 import { geminiBalance, parseExtraGrants, type CreditBalance } from './gemini-credit';
 import { estimateGeminiCostForStop } from './gemini-pricing';
 import { openaiError } from './openai';
@@ -128,12 +128,9 @@ export async function handleGemini(request: Request, env: Env, ctx: ExecutionCon
     balance = monthlyCredit(env, b) || env.GEMINI_EXTRA_CREDITS ? await geminiCredit(env, ctx, now) : null;
     if (balance && balance.balance <= 0) {
       const next = balance.nextGrant ? `when the next $${monthlyCredit(env, b)} arrives on ${balance.nextGrant}` : 'when credit is added';
-      // Shows on the dashboard and notifies the phone once (one database write, not one per blocked request); the
-      // mark clears when a billed request succeeds again.
-      if (!keyState.outOfCredit.has(b.slot)) {
-        ctx.waitUntil(setOutOfCredit(env, b.slot, resumeAt(balance, b, now)));
-        ctx.waitUntil(keyAlert(env, b.slot, true, `Gemini 额度余额用完了，网关已暂停 Gemini 请求，防止扣信用卡${balance.nextGrant ? `（${balance.nextGrant} 发放新额度后恢复）` : ''}`));
-      }
+      // Routine, so no phone alert: the dashboard shows the balance used up (one database write, not one per blocked
+      // request). The mark clears when a billed request succeeds again after the next grant.
+      if (!keyState.outOfCredit.has(b.slot)) ctx.waitUntil(setOutOfCredit(env, b.slot, resumeAt(balance, b, now)));
       const over = -balance.balance;
       return fail(429, `Gateway stopped Gemini requests: the Gemini credit balance is used up (${over < 0.01 ? 'less than $0.01' : `about $${over.toFixed(2)}`} over). They resume ${next}.`,
         'RESOURCE_EXHAUSTED', 'gemini_credit_used', { 'retry-after': '3600' });
@@ -181,7 +178,7 @@ export async function handleGemini(request: Request, env: Env, ctx: ExecutionCon
       const h = { slot: b.slot, state, httpStatus: upstream.status, message: errorDetails(errorText).message, organizationId: null };
       if (state === 'out_of_credit') ctx.waitUntil(setOutOfCredit(env, b.slot, resumeAt(balance, b, now)));
       ctx.waitUntil(saveHealth(env, h));
-      ctx.waitUntil(keyAlert(env, b.slot, true, geminiReason(h, b)));
+      ctx.waitUntil(downAlert(env, b, state, geminiReason(h, b), now));
     }
   } else if (route.metered && keyState.outOfCredit.has(b.slot)) {
     // Only a billed request proves the credit is back: free ones (model lists, token counts) work without it.

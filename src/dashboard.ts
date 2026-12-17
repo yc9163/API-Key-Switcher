@@ -1,6 +1,6 @@
 /** Key health checks and the hosted usage dashboard (GET /, opened once with a read-only DASHBOARD_KEY link). */
 import template from '../report-template.html';
-import { alertsEnabled, keyAlert } from './alerts';
+import { alertsEnabled, downAlert, keyAlert } from './alerts';
 import { anthropicStatus, discovery, maybeDiscover } from './discover';
 import { checkGemini, geminiCredit, geminiReason } from './gemini';
 import { GEMINI_PRICING_URL, geminiPriceCatalog, geminiPriceFor, geminiPriceState, maybeUpdateGeminiPrices } from './gemini-pricing';
@@ -111,7 +111,7 @@ export async function checkKeys(env: Env, now: number): Promise<void> {
   await Promise.all(results.map(({ b, h }) => {
     if (UNUSABLE.has(h.state)) {
       const reason = b.provider === 'openai' ? reasonFor(h, b) : b.provider === 'gemini' ? geminiReason(h, b) : describeHealth(h, b);
-      return keyAlert(env, b.slot, true, reason);
+      return downAlert(env, b, h.state, reason, now);
     }
     if (h.state === 'ok') return keyAlert(env, b.slot, false, creditReturned.has(b.slot) ? creditReturnHint(b, now) : '');
     return Promise.resolve();

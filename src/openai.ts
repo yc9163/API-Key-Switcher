@@ -1,7 +1,7 @@
 /** OpenAI passthrough for one OpenAI key (OPENAI_API_KEY): OpenAI's own request format at /openai/v1/..., with the
  * gateway's keys and spending cap, usage recorded like Claude's (slot OPENAI_SLOT) and the same dashboard and alerts.
  * It is a separate entry point, not a fallback: Claude requests never go to it. Never logs prompts, keys or replies. */
-import { keyAlert } from './alerts';
+import { downAlert, keyAlert } from './alerts';
 import { pendingOpenAIResponse, readOpenAIResponse, settleOpenAIBackground, trackOpenAIBackground } from './openai-background';
 import { estimateOpenAICost } from './openai-pricing';
 import {
@@ -105,7 +105,7 @@ export async function handleOpenAI(request: Request, env: Env, ctx: ExecutionCon
       const h = { slot: b.slot, state, httpStatus: upstream.status, message: errorDetails(errorText).message, organizationId };
       if (state === 'out_of_credit') ctx.waitUntil(setOutOfCredit(env, b.slot, creditBackAt(b, now)));
       ctx.waitUntil(saveHealth(env, h));
-      ctx.waitUntil(keyAlert(env, b.slot, true, reasonFor(h, b)));
+      ctx.waitUntil(downAlert(env, b, state, reasonFor(h, b), now));
     }
   } else if (route.metered && keyState.outOfCredit.has(b.slot)) {
     // Only a billed request proves the credit is back: free ones (model lists, token counts) work without it.

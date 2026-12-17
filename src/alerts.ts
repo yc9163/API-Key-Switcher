@@ -1,7 +1,10 @@
 /** Phone notifications through ntfy (https://ntfy.sh): a key that stops working or comes back, and the rolling
  * 24-hour spending cap. Each change is sent once: alert_state records the last state notified, and only the
  * instance whose conditional write succeeds sends. Everything here is best effort and never blocks a request. */
-import { backends, GEMINI_SLOT, keyLabel, OPENAI_SLOT, spendCap, type Env } from './shared';
+import {
+  backends, cycleStart, GEMINI_SLOT, keyLabel, monthlyCredit, OPENAI_SLOT, spendCap, utcDay,
+  type Backend, type Env, type HealthState,
+} from './shared';
 
 type CapLevel = 'ok' | 'warn' | 'hit';
 const CAP_WARN_SHARE = 0.8;
@@ -30,6 +33,26 @@ export async function notify(env: Env, n: Notice): Promise<boolean> {
 }
 
 /** Notifies when key `slot` becomes unusable (down) or works again (up), once per change. */
+/** A key that can't serve requests: notify once, unless it simply used up its credit through the gateway. Running
+ * out is routine (the gateway moves to the next key and the dashboard shows the meter full); it is news only when the
+ * gateway had spent well under the credit, which means the key was also used elsewhere. Gemini's own credit stop
+ * never comes here; Google saying its credit is gone while the gateway's balance isn't always does. */
+export async function downAlert(env: Env, b: Backend, state: HealthState, reason: string, now: number): Promise<void> {
+  const credit = monthlyCredit(env, b);
+  if (state === 'out_of_credit' && b.provider !== 'gemini' && b.expiry && credit > 0 && env.USAGE_DB) {
+    try {
+      const row = await env.USAGE_DB.prepare(`SELECT COALESCE(SUM(est_cost_usd), 0) AS spent FROM usage_daily
+          WHERE slot = ?1 AND day >= ?2`).bind(b.slot, cycleStart(utcDay(now), b.expiry.day)).first<{ spent: number }>();
+      const spent = row?.spent ?? 0;
+      if (spent >= credit * 0.9) return;
+      reason += `；但经过网关只用了约 $${spent.toFixed(2)}（额度 $${credit}），其余可能是在网关外用掉的`;
+    } catch {
+      // Can't tell: notify.
+    }
+  }
+  return keyAlert(env, b.slot, true, reason);
+}
+
 export async function keyAlert(env: Env, slot: number, down: boolean, reason: string): Promise<void> {
   const db = env.USAGE_DB;
   if (!db || !alertsEnabled(env)) return;
