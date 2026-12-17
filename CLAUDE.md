@@ -8,7 +8,7 @@ fallback for Claude. Live: https://claude-multi-key-gateway.yunkangchen2017.work
 
 Start with [HANDOVER.md](HANDOVER.md): where everything lives, the current production state, the runbook, past decisions
 and open items. Read [DEVELOPMENT.md](DEVELOPMENT.md) before changing code (layout, local mock, tests, deploy order,
-gotchas) and [README.md](README.md) for behaviour and configuration. [ADD-KEYS.md](ADD-KEYS.md) is the owner's guide
+gotchas) and [README.md](README.md) for behaviour and configuration. [USING-THE-GATEWAY.md](USING-THE-GATEWAY.md) is the one-page guide for apps and agents that call the gateway. [ADD-KEYS.md](ADD-KEYS.md) is the owner's guide
 (in Chinese) to adding keys. The owner is new to Node and Wrangler: give exact copy-paste commands, including the `cd`.
 
 ## Commands

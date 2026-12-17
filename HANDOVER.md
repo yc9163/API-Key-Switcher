@@ -83,9 +83,10 @@ billed Gemini requests at $0. If there was credit from before, it goes in `GEMIN
 | `travelscape` | `GATEWAY_KEY_TRAVELSCAPE` | An app of the owner's; the value isn't stored on the first PC |
 | `kaggle` | `GATEWAY_KEY_KAGGLE` | The owner's Kaggle notebooks (created 2026-12-16; `gateway-keys\kaggle.txt` on the first PC) |
 | `jobpilot`, `myapp`, `fuel`, `ai_human_kiosk` | `GATEWAY_KEY_<NAME>` | The owner's apps, added outside these notes |
+| `tft` | `GATEWAY_KEY_TFT` | An agent of the owner's (created 2026-12-17; `gateway-keys\tft.txt` on the first PC; usage guide: [USING-THE-GATEWAY.md](USING-THE-GATEWAY.md)) |
 
-All 18 secrets (2026-12-17): `ANTHROPIC_KEY_1`–`6`, `GATEWAY_KEY`, `GATEWAY_KEY_AI_HUMAN_KIOSK`, `GATEWAY_KEY_FUEL`,
-`GATEWAY_KEY_JOBPILOT`, `GATEWAY_KEY_KAGGLE`, `GATEWAY_KEY_LOCAL`, `GATEWAY_KEY_MYAPP`, `GATEWAY_KEY_PHONE`,
+All 19 secrets (2026-12-17): `ANTHROPIC_KEY_1`–`6`, `GATEWAY_KEY`, `GATEWAY_KEY_AI_HUMAN_KIOSK`, `GATEWAY_KEY_FUEL`,
+`GATEWAY_KEY_JOBPILOT`, `GATEWAY_KEY_KAGGLE`, `GATEWAY_KEY_LOCAL`, `GATEWAY_KEY_MYAPP`, `GATEWAY_KEY_PHONE`, `GATEWAY_KEY_TFT`,
 `GATEWAY_KEY_TRAVELSCAPE`, `NTFY_TOPIC`, `OPENAI_API_KEY`, `GEMINI_API_KEY`.
 `DASHBOARD_KEY` is deliberately absent (public dashboard).
 

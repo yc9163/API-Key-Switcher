@@ -3,6 +3,7 @@
 A **native Anthropic Messages API** gateway on Cloudflare Workers that pools up to six Anthropic Console API keys (one per organization, e.g. the monthly API credit of several Claude Max accounts) behind your own gateway keys. It accepts any model ID the keys can use, spends the credit that expires soonest first, fails over when a key is out of credit or failing, records usage, and serves a live dashboard with phone alerts. One OpenAI key and one Gemini key can be added beside them, each served separately in its own provider's format (see "GPT (OpenAI) key" and "Gemini key"). It does not use LiteLLM.
 
 - Live dashboard: https://claude-multi-key-gateway.yunkangchen2017.workers.dev/
+- Calling the gateway from an app or coding agent (one page): [USING-THE-GATEWAY.md](USING-THE-GATEWAY.md)
 - Picking the project up (current state, runbook, decisions, open items): [HANDOVER.md](HANDOVER.md)
 - Developing the code: [DEVELOPMENT.md](DEVELOPMENT.md) · Adding keys (Chinese): [ADD-KEYS.md](ADD-KEYS.md)
 - Confirm that routing multiple personal subscriptions together is permitted under your Anthropic terms before using it.
