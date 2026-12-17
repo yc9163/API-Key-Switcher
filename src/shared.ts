@@ -32,19 +32,26 @@ export interface Env {
   OPENAI_CREDIT_EXPIRY_DAY?: string; // Day of the month (UTC) its monthly credit expires; "0" or unset = unknown.
   OPENAI_MONTHLY_CREDIT_USD?: string; // Credit it receives per billing cycle; "0" or unset = unknown.
   OPENAI_CHECK_MODEL?: string; // Model the key check sends a one-token embedding request to.
+  // One Gemini key, served at /gemini/... in Google's own formats (native and OpenAI-compatible); never a fallback.
+  GEMINI_API_KEY?: string;
+  GEMINI_CREDIT_EXPIRY_DAY?: string; // Day of the month (UTC) its monthly credit renews; "0" or unset = unknown.
+  GEMINI_MONTHLY_CREDIT_USD?: string; // Credit per cycle; the gateway stops Gemini requests once it is used up.
   USAGE_DB?: D1Database;
   UPSTREAM_ORIGIN?: string; // Local testing only (a mock Anthropic API); unset in production.
   OPENAI_UPSTREAM_ORIGIN?: string; // Local testing only (the mock's OpenAI side); unset in production.
+  GEMINI_UPSTREAM_ORIGIN?: string; // Local testing only (the mock's Gemini side); unset in production.
 }
 export interface Expiry { day: number; date: string; daysLeft: number }
-export type Provider = 'anthropic' | 'openai';
+export type Provider = 'anthropic' | 'openai' | 'gemini';
 export interface Backend { slot: number; key: string; expiry: Expiry | null; provider: Provider }
 
 export const SLOTS = [1, 2, 3, 4, 5, 6];
 // The OpenAI key's slot number in the usage tables and key state (far from the Anthropic slots, which may grow).
 export const OPENAI_SLOT = 100;
+export const GEMINI_SLOT = 200;
 export const ANTHROPIC_ORIGIN = 'https://api.anthropic.com';
 export const OPENAI_ORIGIN = 'https://api.openai.com';
+export const GEMINI_ORIGIN = 'https://generativelanguage.googleapis.com';
 export const DAY_MS = 86_400_000;
 export const HOUR_MS = 3_600_000;
 // Anthropic's exact out-of-credit message: "Your credit balance is too low to access the Anthropic API."
@@ -80,8 +87,19 @@ export function gatewayKeys(env: Env): { name: string; key: string }[] {
 
 export const upstreamOrigin = (env: Env): string => env.UPSTREAM_ORIGIN || ANTHROPIC_ORIGIN;
 export const openaiOrigin = (env: Env): string => env.OPENAI_UPSTREAM_ORIGIN || OPENAI_ORIGIN;
+export const geminiOrigin = (env: Env): string => env.GEMINI_UPSTREAM_ORIGIN || GEMINI_ORIGIN;
 /** How a key slot is named on the dashboard and in notifications. */
-export const keyLabel = (slot: number): string => (slot === OPENAI_SLOT ? 'GPT' : `Key ${slot}`);
+export const keyLabel = (slot: number): string =>
+  slot === OPENAI_SLOT ? 'GPT' : slot === GEMINI_SLOT ? 'Gemini' : `Key ${slot}`;
+
+/** The gateway key a caller sent: x-api-key (Anthropic SDKs), Authorization: Bearer (OpenAI SDKs), and for
+ * /gemini paths also x-goog-api-key or ?key= (how Google's SDKs and examples send an API key). */
+export function providedGatewayKey(request: Request, url: URL): string {
+  const bearer = request.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1] ?? '';
+  const gemini = url.pathname.startsWith('/gemini/')
+    ? request.headers.get('x-goog-api-key') ?? url.searchParams.get('key') : null;
+  return (request.headers.get('x-api-key') ?? gemini ?? bearer).trim();
+}
 export const utcDay = (t: number): string => new Date(t).toISOString().slice(0, 10);
 export const utcHour = (t: number): string => new Date(t).toISOString().slice(0, 13); // 'YYYY-MM-DDTHH'
 /** Start of the rolling 24-hour spending window: the current UTC hour and the 23 before it. */
@@ -146,15 +164,22 @@ export function openaiBackend(env: Env, now: number): Backend | null {
   return key ? { slot: OPENAI_SLOT, key, expiry: nextExpiry(Number(env.OPENAI_CREDIT_EXPIRY_DAY ?? 0), now), provider: 'openai' } : null;
 }
 
+/** The Gemini key, if one is configured. Kept out of backends(): Claude requests never fail over to it. */
+export function geminiBackend(env: Env, now: number): Backend | null {
+  const key = env.GEMINI_API_KEY?.trim() ?? '';
+  return key ? { slot: GEMINI_SLOT, key, expiry: nextExpiry(Number(env.GEMINI_CREDIT_EXPIRY_DAY ?? 0), now), provider: 'gemini' } : null;
+}
+
 /** Every configured key, Anthropic first: what the dashboard, key checks and alerts cover. */
 export function allKeys(env: Env, now: number): Backend[] {
-  const gpt = openaiBackend(env, now);
-  return gpt ? [...backends(env, now), gpt] : backends(env, now);
+  return [...backends(env, now), ...[openaiBackend(env, now), geminiBackend(env, now)].filter((b): b is Backend => b !== null)];
 }
 
 /** Credit a key receives per billing cycle (0 = not set). */
-export const monthlyCredit = (env: Env, b: Backend): number => b.provider === 'openai'
-  ? Math.max(0, Number(env.OPENAI_MONTHLY_CREDIT_USD) || 0) : Number(env.MONTHLY_CREDIT_USD) || 200;
+export const monthlyCredit = (env: Env, b: Backend): number =>
+  b.provider === 'openai' ? Math.max(0, Number(env.OPENAI_MONTHLY_CREDIT_USD) || 0)
+  : b.provider === 'gemini' ? Math.max(0, Number(env.GEMINI_MONTHLY_CREDIT_USD) || 0)
+  : Number(env.MONTHLY_CREDIT_USD) || 200;
 
 // Best effort, per Worker isolate: slot -> time (ms epoch) until which a recently failed key is tried last.
 export const cooldownUntil = new Map<number, number>();
@@ -231,13 +256,23 @@ export function classify(status: number, body: string): HealthState {
   return 'probe_error';
 }
 
-/** The error type / message from an Anthropic or OpenAI error body, if it is one (OpenAI's more specific `code`
- * is preferred as the type). */
+/** What a Gemini response says about its key. Google answers a bad key with 400 API_KEY_INVALID, a Prepay balance of
+ * $0 with 402, and quota or billing-tier limits with 429 RESOURCE_EXHAUSTED. */
+export function classifyGemini(status: number, body: string): HealthState {
+  if (status === 400 && /API_KEY_INVALID|API key not valid|API key expired/i.test(body)) return 'invalid_key';
+  if (status === 402) return 'out_of_credit';
+  if (status === 429 && /spend cap|billing/i.test(body)) return 'billing';
+  if (status === 400) return 'probe_error';
+  return classify(status, body);
+}
+
+/** The error type / message from an Anthropic, OpenAI or Gemini error body, if it is one (OpenAI's more specific
+ * `code` is preferred as the type; Gemini's is its `status`, e.g. RESOURCE_EXHAUSTED). */
 export function errorDetails(text: string): { type: string | null; message: string | null } {
   try {
-    const e = (JSON.parse(text) as { error?: { type?: unknown; code?: unknown; message?: unknown } }).error;
+    const e = (JSON.parse(text) as { error?: { type?: unknown; code?: unknown; status?: unknown; message?: unknown } }).error;
     return {
-      type: typeof e?.code === 'string' ? e.code : typeof e?.type === 'string' ? e.type : null,
+      type: typeof e?.code === 'string' ? e.code : typeof e?.type === 'string' ? e.type : typeof e?.status === 'string' ? e.status : null,
       message: typeof e?.message === 'string' ? e.message.slice(0, 300) : null,
     };
   } catch {

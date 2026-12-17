@@ -27,7 +27,8 @@
     "KEY_CHECK_INTERVAL_MINUTES": "60",
     // Most the gateway may spend in any rolling 24 hours; further requests get a 429 until spending ages out.
     // A runaway guard ("0" = no cap). Phone alerts at 80% and 100% when the NTFY_TOPIC secret is set.
-    "DAILY_SPEND_CAP_USD": "100",
+    // Raised from "100" in the Cloudflare dashboard on 2026-12-16; kept here so a deploy doesn't undo it.
+    "DAILY_SPEND_CAP_USD": "250",
     // Names of existing gateway keys permitted to read all usage and status. Keep "local" for Windows sync.
     // A separate read-only GATEWAY_READ_KEY secret can also be used for those two endpoints.
     "GATEWAY_USAGE_READERS": "local",
@@ -39,6 +40,11 @@
     "OPENAI_MONTHLY_CREDIT_USD": "200",
     // Model the GPT key check sends a one-token embedding request to (about $0.00000002 per check).
     "OPENAI_CHECK_MODEL": "text-embedding-3-small",
+    // The Gemini key (secret GEMINI_API_KEY), served in Google's formats at /gemini/...: the day of the month its
+    // credit renews (UTC; "0" = unknown: the last 30 days are counted) and its credit per cycle. The gateway stops
+    // Gemini requests once this cycle's estimated spend reaches the credit, because Google keeps charging the card.
+    "GEMINI_CREDIT_EXPIRY_DAY": "17",
+    "GEMINI_MONTHLY_CREDIT_USD": "100",
     // This Worker's address, used as the link in phone notifications.
     "PUBLIC_URL": "https://claude-multi-key-gateway.yunkangchen2017.workers.dev"
   }

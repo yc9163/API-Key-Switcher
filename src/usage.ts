@@ -277,6 +277,60 @@ export function withStreamUsage(body: ArrayBuffer): ArrayBuffer {
   return new TextEncoder().encode(`${text.slice(0, open + 1)}"stream_options":{"include_usage":true},${text.slice(open + 1)}`).buffer as ArrayBuffer;
 }
 
+// ---------- Gemini responses (src/gemini.ts) ----------
+
+interface GeminiUsage {
+  promptTokenCount?: number; cachedContentTokenCount?: number; candidatesTokenCount?: number;
+  toolUsePromptTokenCount?: number; thoughtsTokenCount?: number;
+}
+
+/** Maps Gemini's usageMetadata onto the gateway's columns: input is the uncached prompt (tool-use prompts included),
+ * cached tokens are cache reads, and output includes thinking tokens (billed at the output rate). */
+export function geminiUsage(meta: unknown, model: string | null, serviceTier: string | null): Usage {
+  const result = emptyUsage(model);
+  if (!meta || typeof meta !== 'object') return result;
+  const u = meta as GeminiUsage;
+  const n = (v: unknown) => (typeof v === 'number' && v > 0 ? v : 0);
+  result.cache_read_input_tokens = n(u.cachedContentTokenCount);
+  result.input_tokens = Math.max(0, n(u.promptTokenCount) + n(u.toolUsePromptTokenCount) - result.cache_read_input_tokens);
+  result.output_tokens = n(u.candidatesTokenCount) + n(u.thoughtsTokenCount);
+  result.raw = serviceTier ? { ...(meta as Record<string, unknown>), serviceTier } : { ...(meta as Record<string, unknown>) };
+  return result;
+}
+
+/** Usage from a whole Gemini response body: one GenerateContentResponse, or the JSON array that
+ * streamGenerateContent returns without alt=sse (the last element carrying usageMetadata counts). */
+export function geminiUsageFromJson(text: string, fallbackModel: string | null): Usage {
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    const items = (Array.isArray(parsed) ? parsed : [parsed]) as Array<{ usageMetadata?: unknown; modelVersion?: unknown; serviceTier?: unknown }>;
+    const last = [...items].reverse().find((i) => i && typeof i === 'object' && i.usageMetadata) ?? items[items.length - 1] ?? {};
+    const model = items.map((i) => i?.modelVersion).find((m): m is string => typeof m === 'string') ?? fallbackModel;
+    return geminiUsage(last.usageMetadata, model, typeof last.serviceTier === 'string' ? last.serviceTier : null);
+  } catch {
+    return emptyUsage(fallbackModel);
+  }
+}
+
+/** Gemini streams (alt=sse, or the plain JSON array): every chunk repeats the running usageMetadata, so the last
+ * one in the kept tail holds the totals; the model comes from modelVersion near the start. */
+export function geminiSse(parts: string[], fallbackModel: string | null): Usage {
+  const model = /"modelVersion"\s*:\s*"([^"]{1,100})"/.exec(parts[0])?.[1] ?? fallbackModel;
+  let usage: unknown = null;
+  let tier: string | null = null;
+  for (const part of parts) {
+    for (const m of part.matchAll(/"serviceTier"\s*:\s*"([a-zA-Z_]{1,20})"/g)) tier = m[1];
+    const re = /"usageMetadata"\s*:\s*\{/g;
+    let last = -1;
+    for (let m = re.exec(part); m; m = re.exec(part)) last = m.index + m[0].length - 1;
+    const found = last >= 0 ? objectAt(part, last) : null;
+    if (found) {
+      try { usage = JSON.parse(found); } catch { /* cut off: keep any earlier one */ }
+    }
+  }
+  return geminiUsage(usage, model, tier);
+}
+
 /** Model named in the request, read from the start of the body only (cheap even for 32 MB bodies). */
 export function requestModel(body: ArrayBuffer | null): string | null {
   if (!body) return null;

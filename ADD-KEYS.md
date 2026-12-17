@@ -11,6 +11,7 @@ Cloudflare Worker 名字：`claude-multi-key-gateway`
 | **Gateway key** | 给某台设备、某个 app 或某个朋友调用网关用 | 随时可加，不改代码，几秒生效 → 看第一部分 |
 | **Anthropic 账号 key** | 网关背后真正花额度的 Max 账号 | 6 个位置已满；可以替换，第 7 个要改代码 → 看第二部分 |
 | **GPT（OpenAI）key** | 用 OpenAI 的格式调用 GPT，走网关单独的入口 `/openai/v1` | 只有 1 个位置，不改代码 → 看第三部分 |
+| **Gemini key** | 用 Google 的格式调用 Gemini，走网关单独的入口 `/gemini` | 只有 1 个位置，不改代码 → 看第四部分 |
 
 ---
 
@@ -269,6 +270,63 @@ npx wrangler secret delete OPENAI_API_KEY
 ```
 
 停用后 `/openai/v1` 返回 503，仪表盘上的 "GPT" 那一行消失，以前的用量记录还在。
+
+---
+
+## 第四部分：Gemini key
+
+网关可以再放 1 个 Gemini 的 API key，入口是 `https://claude-multi-key-gateway.yunkangchen2017.workers.dev/gemini`，用 Google 自己的格式（google-genai SDK），也支持 Google 的 OpenAI 兼容格式。和 Claude、GPT 完全分开，用同样的 gateway key，共用每天的花费上限。
+
+**和 GPT 最大的不同：网关会在额度用完时自动停掉 Gemini。** Google 的赠送额度用完后不会自己停，会接着从结算账号的信用卡扣钱（Postpay）。所以这个周期估算花到 `GEMINI_MONTHLY_CREDIT_USD`（现在是 $100）时，网关就不再转发 Gemini 请求，并推送到手机，直到下个周期。
+
+### 准备
+
+1. 在 Google AI Studio（aistudio.google.com）→ **API keys** 里，在已经绑定结算账号的项目下创建一个 key。
+2. 在 **Billing** 页面看一下是 Prepay 还是 Postpay。Prepay 的话把 auto-reload（自动充值）关掉；Postpay 的话额度用完会扣卡，靠网关的 $100 停止来兜底。
+3. 记下每个月额度刷新的日子（UTC），知道了就告诉我或填进 `wrangler.jsonc`。
+
+### 添加或更换
+
+在有这份代码的电脑上（先 `git pull`）：
+
+```powershell
+cd "C:\Users\YunkangChen\Desktop\api\claude-cloudflare-gateway\claude-cloudflare-gateway"
+npx wrangler secret put GEMINI_API_KEY
+```
+
+粘贴 Gemini 的 key。额度和刷新日在 `wrangler.jsonc` 里改（都要带引号），改完 `npx wrangler deploy`，再 `git push`：
+
+```jsonc
+"GEMINI_CREDIT_EXPIRY_DAY": "5",
+"GEMINI_MONTHLY_CREDIT_USD": "100",
+```
+
+刷新日不知道就先留 `"0"`，网关会按最近 30 天的花费算 $100。
+
+### 在设备上使用
+
+API key 填 **gateway key**（不是 Google 的 key）：
+
+**Python（google-genai SDK）：**
+```python
+from google import genai
+
+client = genai.Client(
+    api_key="你的gateway key",
+    http_options={"base_url": "https://claude-multi-key-gateway.yunkangchen2017.workers.dev/gemini"},
+)
+reply = client.models.generate_content(model="gemini-3.8-flash", contents="Hello")
+```
+
+**OpenAI 兼容格式（openai SDK）：** base URL 填 `https://claude-multi-key-gateway.yunkangchen2017.workers.dev/gemini/v1beta/openai/`。
+
+支持生成（含流式）、token 计数、embedding 和模型列表；文件、缓存、Batch、Live、图片和视频生成不支持。
+
+### 停用
+
+```powershell
+npx wrangler secret delete GEMINI_API_KEY
+```
 
 ---
 

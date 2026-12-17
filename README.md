@@ -1,6 +1,6 @@
 # Claude multi-key Cloudflare Worker
 
-A **native Anthropic Messages API** gateway on Cloudflare Workers that pools up to six Anthropic Console API keys (one per organization, e.g. the monthly API credit of several Claude Max accounts) behind your own gateway keys. It accepts any model ID the keys can use, spends the credit that expires soonest first, fails over when a key is out of credit or failing, records usage, and serves a live dashboard with phone alerts. One OpenAI key can be added beside them, served separately in OpenAI's format (see "GPT (OpenAI) key"). It does not use LiteLLM.
+A **native Anthropic Messages API** gateway on Cloudflare Workers that pools up to six Anthropic Console API keys (one per organization, e.g. the monthly API credit of several Claude Max accounts) behind your own gateway keys. It accepts any model ID the keys can use, spends the credit that expires soonest first, fails over when a key is out of credit or failing, records usage, and serves a live dashboard with phone alerts. One OpenAI key and one Gemini key can be added beside them, each served separately in its own provider's format (see "GPT (OpenAI) key" and "Gemini key"). It does not use LiteLLM.
 
 - Live dashboard: https://claude-multi-key-gateway.yunkangchen2017.workers.dev/
 - Picking the project up (current state, runbook, decisions, open items): [HANDOVER.md](HANDOVER.md)
@@ -121,6 +121,31 @@ reply = client.responses.create(model="gpt-6.1-sol", input="Hello")
 - **Key check:** every `KEY_CHECK_INTERVAL_MINUTES`, a one-token embedding request to `OPENAI_CHECK_MODEL` (about $0.00000002) shows on the dashboard whether the key works and has credit.
 - Responses carry `x-gateway-backend: gpt`.
 
+## Gemini key
+
+One Gemini API key can sit beside the others at `https://<worker>/gemini`, in Google's own formats: the native Gemini API (what the google-genai SDKs use) and Google's OpenAI-compatible endpoint. Use a gateway key in place of the Gemini key:
+
+```python
+from google import genai
+client = genai.Client(api_key="<gateway key>",
+                      http_options={"base_url": "https://claude-multi-key-gateway.yunkangchen2017.workers.dev/gemini"})
+reply = client.models.generate_content(model="gemini-3.8-flash", contents="Hello")
+
+# or Google's OpenAI-compatible endpoint, with the openai SDK:
+from openai import OpenAI
+client = OpenAI(api_key="<gateway key>",
+                base_url="https://claude-multi-key-gateway.yunkangchen2017.workers.dev/gemini/v1beta/openai/")
+```
+
+- **Set up:** `npx wrangler secret put GEMINI_API_KEY` (a key from Google AI Studio whose project has billing set up), then set `GEMINI_MONTHLY_CREDIT_USD` and, once known, `GEMINI_CREDIT_EXPIRY_DAY` in `wrangler.jsonc` and deploy. The steps in Chinese are in [ADD-KEYS.md](ADD-KEYS.md), part 4.
+- **The gateway stops at the credit.** Once this cycle's estimated Gemini spend reaches `GEMINI_MONTHLY_CREDIT_USD`, billed Gemini requests get `429 RESOURCE_EXHAUSTED` ("Gateway stopped Gemini requests …") until the cycle renews, and the phone gets an alert. This matters because Google keeps going after promotional credit is used up: a Postpay billing account is charged to its card (a Prepay account stops itself at $0 with a 402, which the gateway also recognises). Without a renewal day the last 30 days are counted. The count is kept in memory as well as in the database, so it keeps working if recording fails.
+- **Separate from Claude and GPT:** Gemini requests only use the Gemini key, and nothing else ever falls back to it. It shares the gateway keys, the daily spending cap and per-key caps.
+- **Supported:** `POST /gemini/v1beta/models/{model}:generateContent`, `:streamGenerateContent` (with or without `alt=sse`), `:countTokens`, `:embedContent`, `:batchEmbedContents`, `GET /gemini/v1beta/models` (and the same under `/gemini/v1`), plus `POST /gemini/v1beta/openai/chat/completions`, `/embeddings` and `GET /gemini/v1beta/openai/models`. Files, caches, batches, Live and image or video generation are not passed through (404).
+- **Gateway key:** sent the way Google's SDKs send an API key (`x-goog-api-key` or `?key=`), or as `Authorization: Bearer` for the OpenAI-compatible endpoint. It is never forwarded: the gateway sends its own Gemini key.
+- **Tracking:** recorded as key "Gemini", priced from Google's pricing page (its Markdown version, read daily; built-in fallback) with cached input, prompts over the long-context threshold, and the Flex and Priority tiers. Thinking tokens count as output. Not modelled: audio input rates, grounding and tool fees, context-cache storage, and image or video output. Models without a published price (older models such as gemini-2.5-pro, aliases, Gemma, research agents) are counted at the dearest listed rates, so the credit stop errs on the early side instead of counting them as free; their records say so in `usage_json` (`priced`). Streamed OpenAI-format chats get `stream_options.include_usage` added (and are resent without it if Google ever rejects it).
+- **Key check:** every `KEY_CHECK_INTERVAL_MINUTES`, a free model list shows whether the key is valid. Google exposes no credit balance; the gateway's own count is what stops it.
+- Responses carry `x-gateway-backend: gemini`.
+
 ## Spend soonest-expiring credit first
 
 Monthly Max-plan API credit expires at the end of each billing cycle with no rollover, so the gateway spends the credit that expires soonest first. For each key slot, set the day of the month its credit expires in `wrangler.jsonc` (`CREDIT_EXPIRY_DAY_1` … `_6`, as strings, `"0"` = unknown), then run `npx wrangler deploy`. Find the date in each organization's Console under **Billing → Promotional credits** (shown in UTC).
@@ -194,6 +219,7 @@ To recreate the database elsewhere: `npx wrangler d1 create claude-usage`, put i
 - Every response carries `x-gateway-backend: N` — the slot (1-6) of the key that served it, never the key itself.
 - **No credit balance feed**: Anthropic's API doesn't report remaining credit, so routing uses the configured renewal days and the "credit balance is too low" error, and the dashboard's spend figures are estimates of traffic through the gateway.
 - **No guarantee against paid usage**: if an organization has purchased credits, auto-reload, or postpaid billing enabled, requests may spend money after promotional credits run out. Configure each Console account accordingly.
+- Each provider keeps its own format: Claude only through the native Anthropic endpoints, GPT under `/openai/v1`, Gemini under `/gemini`.
 - Native Anthropic endpoints only for Claude: `POST /v1/messages` (including streaming as pass-through), `POST /v1/messages/count_tokens`, `GET /v1/models`, `GET /v1/models/{id}`. Claude models can't be called in OpenAI's format; `/openai/v1/...` goes to the GPT key only. No files, batches, or other endpoints.
 - Streaming response body passes through unchanged once the upstream starts returning successfully; the Worker never retries in the middle of a stream.
 - Requests with ambiguous fetch/network errors are not retried to avoid duplicate charges.

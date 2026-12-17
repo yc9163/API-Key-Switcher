@@ -10,8 +10,12 @@
 // OpenAI side, under /openai (OPENAI_UPSTREAM_ORIGIN=http://127.0.0.1:8798/openai), by Authorization: Bearer:
 //   sk-openai-good    chat completions, responses (streaming too) and embeddings; 429 credit_balance_exhausted
 //                     while state.gptBroke is true
+// Gemini side, under /gemini (GEMINI_UPSTREAM_ORIGIN=http://127.0.0.1:8798/gemini), by x-goog-api-key (native) or
+// Authorization: Bearer (OpenAI-compatible):
+//   gem-good          generateContent, streamGenerateContent (alt=sse and JSON array), countTokens, embedContent,
+//                     openai/chat/completions; 402 while state.geminiBroke is true; anything else 400 API_KEY_INVALID
 // Controls:
-//   POST /__toggle {"broke":false,"overloaded":true,"extraModel":true,"gptBroke":true}   change behaviour
+//   POST /__toggle {"broke":false,"overloaded":true,"extraModel":true,"gptBroke":true,"geminiBroke":true}   change behaviour
 //                    (sk-good-* answer 529 when overloaded)
 //   GET  /__hits     requests received since the last call (key, path, max_tokens)
 //   POST /__ntfy     where the gateway sends phone notifications (NTFY_SERVER=http://127.0.0.1:8798/__ntfy)
@@ -19,7 +23,7 @@
 import http from 'node:http';
 
 const PORT = Number(process.env.MOCK_PORT || 8798);
-const state = { broke: true, overloaded: false, extraModel: false, gptBroke: false };
+const state = { broke: true, overloaded: false, extraModel: false, gptBroke: false, geminiBroke: false };
 
 // OpenAI usage objects as the real API returns them: Responses (with 30-minute and 12-hour cache writes) and Chat.
 const RESPONSES_USAGE = { input_tokens: 12000, input_tokens_details: { cached_tokens: 4000, cache_write_tokens: 7000,
@@ -118,6 +122,52 @@ function streamReply(res, headers, modelId) {
   res.end();
 }
 
+// Gemini usageMetadata as the real API returns it: cached tokens are part of the prompt, thoughts are billed as output.
+const GEMINI_USAGE = { promptTokenCount: 1200, cachedContentTokenCount: 200, candidatesTokenCount: 300, thoughtsTokenCount: 100,
+  totalTokenCount: 1600, promptTokensDetails: [{ modality: 'TEXT', tokenCount: 1200 }] };
+
+function gemini(req, res, url, request, json) {
+  const compat = url.pathname.startsWith('/gemini/v1beta/openai/');
+  const key = compat ? (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '') : req.headers['x-goog-api-key'] ?? '';
+  const path = url.pathname.slice('/gemini'.length);
+  hits.push({ key, path: `/gemini${path}${url.search}`, maxTokens: null, streamOptions: request.stream_options ?? null });
+  const fail = (code, status, message) => json(code, { error: { code, message, status } });
+  if (key !== 'gem-good') return fail(400, 'INVALID_ARGUMENT', 'API key not valid. Please pass a valid API key. [reason: API_KEY_INVALID]');
+  const billed = /:(generateContent|streamGenerateContent|embedContent)$/.test(path) || /\/openai\/(chat\/completions|embeddings)$/.test(path);
+  if (state.geminiBroke && billed) return fail(402, 'FAILED_PRECONDITION', 'Your prepayment credits are depleted.');
+  const model = /models\/([^/:]+)/.exec(path)?.[1] ?? request.model ?? 'gemini-3.8-flash';
+  const reply = (text, usage) => ({ candidates: [{ content: { role: 'model', parts: [{ text }] }, finishReason: 'STOP' }],
+    usageMetadata: usage, modelVersion: model, serviceTier: request.serviceTier ?? 'standard', responseId: 'gem_mock' });
+  if (path.endsWith('/models') || /\/openai\/models$/.test(path)) return json(200, { models: [{ name: 'models/gemini-3.8-flash' }] });
+  if (path.endsWith(':countTokens')) return json(200, { totalTokens: 12 });
+  if (path.endsWith(':embedContent')) return json(200, { embedding: { values: [0.01, -0.02] } });
+  if (path.endsWith(':generateContent')) return json(200, reply('ok', GEMINI_USAGE));
+  if (path.endsWith(':streamGenerateContent')) {
+    // A long reply: the gateway keeps only the stream's first and last 16 KB.
+    const sse = url.searchParams.get('alt') === 'sse';
+    res.writeHead(200, { 'content-type': sse ? 'text/event-stream' : 'application/json' });
+    const chunks = 30;
+    for (let i = 0; i < chunks; i++) {
+      const usage = { ...GEMINI_USAGE, candidatesTokenCount: Math.round((GEMINI_USAGE.candidatesTokenCount * (i + 1)) / chunks) };
+      const body = JSON.stringify(reply('All work and no play. '.repeat(50), usage));
+      res.write(sse ? `data: ${body}\r\n\r\n` : `${i ? ',\r\n' : '['}${body}`);
+    }
+    res.end(sse ? '' : ']');
+    return;
+  }
+  if (path === '/v1beta/openai/chat/completions') {
+    if (state.geminiRejectStreamOptions && request.stream_options) return json(400, [{ error: { code: 400, message: 'Invalid JSON payload received. Unknown name "stream_options"', status: 'INVALID_ARGUMENT' } }]);
+    const usage = { prompt_tokens: 1200, completion_tokens: 400, total_tokens: 1600 };
+    if (!request.stream) return json(200, { id: 'chatcmpl-gem', object: 'chat.completion', model, choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage });
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    for (const word of ['Hello', ' from', ' Gemini']) res.write(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', model, choices: [{ index: 0, delta: { content: word } }] })}\n\n`);
+    if (request.stream_options?.include_usage) res.write(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', model, choices: [], usage })}\n\n`);
+    res.end('data: [DONE]\n\n');
+    return;
+  }
+  return fail(404, 'NOT_FOUND', `mock: no route for ${req.method} ${url.pathname}`);
+}
+
 http.createServer(async (req, res) => {
   let body = '';
   for await (const chunk of req) body += chunk;
@@ -135,6 +185,7 @@ http.createServer(async (req, res) => {
   let request = {};
   try { request = JSON.parse(body); } catch {}
   if (url.pathname.startsWith('/openai/')) return openai(req, res, url, request, json);
+  if (url.pathname.startsWith('/gemini/')) return gemini(req, res, url, request, json);
   const key = req.headers['x-api-key'] ?? '';
   hits.push({ key, path: url.pathname, maxTokens: request.max_tokens ?? null });
   const headers = { 'anthropic-organization-id': `org-${key}`, 'request-id': `req_mock_${hits.length}`, ...RATE_LIMIT_HEADERS };
@@ -164,4 +215,4 @@ http.createServer(async (req, res) => {
       stop_reason: 'end_turn', usage: { input_tokens: zero ? 8 : 1000, output_tokens: zero ? 0 : 500, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }, headers);
   }
   return fail(404, 'not_found_error', `mock: no route for ${req.method} ${url.pathname}`);
-}).listen(PORT, '127.0.0.1', () => console.log(`Fake Anthropic API on http://127.0.0.1:${PORT}`));
+}).listen(PORT, '127.0.0.1', () => console.log(`Fake Anthropic, OpenAI and Gemini APIs on http://127.0.0.1:${PORT}`));

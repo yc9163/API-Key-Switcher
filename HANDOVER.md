@@ -16,6 +16,7 @@ knowing next time (a new key, a changed renewal day, a decision, a new idea) bel
 | Usage history | Cloudflare D1 database `claude-usage`. Nothing is ever deleted from it | — |
 | Anthropic keys | Cloudflare secrets `ANTHROPIC_KEY_1` … `_6` | Create a new key in that Console organization and `npx wrangler secret put ANTHROPIC_KEY_N` |
 | GPT (OpenAI) key | Cloudflare secret `OPENAI_API_KEY` | Create a new key at platform.openai.com and `npx wrangler secret put OPENAI_API_KEY` |
+| Gemini key | Cloudflare secret `GEMINI_API_KEY` | Create a new key in Google AI Studio and `npx wrangler secret put GEMINI_API_KEY` |
 | Gateway keys | Cloudflare secrets `GATEWAY_KEY` (`main`) and `GATEWAY_KEY_<NAME>`; the values also sit wherever each one is used (the apps, `gateway-keys\` on a PC) | Put a new value under the same name; the old value stops working |
 | Phone-alert topic | Cloudflare secret `NTFY_TOPIC`, plus `NTFY_TOPIC.txt` on the first PC | Put a new `NTFY_TOPIC` and subscribe the phone to it |
 | `usage\` CSVs and `report.html` | On each Windows PC that runs `sync-usage.ps1`; copies of D1 | The first sync on a new PC downloads everything again |
@@ -28,7 +29,7 @@ keeping the ones in use in a password manager just saves replacing them.
 Only the owner's accounts have access. To add a second maintainer, invite them to the Cloudflare account (Manage
 Account → Members) and as a collaborator on the GitHub repository.
 
-## Current state (2026-12-16)
+## Current state (2026-12-17)
 
 - Gateway and public dashboard: https://claude-multi-key-gateway.yunkangchen2017.workers.dev/
 - D1 `claude-usage`, id `8ceef542-1ceb-494c-9153-233b464e6a02`, all migrations up to `0008` applied.
@@ -42,7 +43,9 @@ the end of the cycle with no rollover. Each organization is Start tier: 4,000 RP
 minute on Claude Opus 5.5, and a $500/month Console spend cap. All six could use the same 13 models at the last check.
 
 Keys 1 and 4 were replaced on 2026-12-09 with keys from two new accounts (the old ones answered 401 from
-2026-11-19), with new renewal days.
+2026-11-19), with new renewal days. Key 1 answered 401 again on 2026-12-17 and was replaced the same day (same organization).
+Key 3 ran out of credit on 2026-12-16 (a Kaggle job) and renews on the 23rd; its unrecorded spend was booked as a
+`(manual adjustment)` row (see History).
 
 | Slot | Credit renews (day of month, UTC) | Organization (first 8 characters) |
 |---|---|---|
@@ -62,6 +65,12 @@ Added to the code on 2026-11-19: one OpenAI key, served separately in OpenAI's f
 (OpenAI) key"). $200 of credit a month ($100 until 2026-12-16), renewing on the 17th (UTC); auto-recharge is off. The owner added the
 `OPENAI_API_KEY` secret on 2026-11-19.
 
+### Gemini key
+
+Added on 2026-12-17: one Gemini key at `/gemini` (README, "Gemini key"), $100 of credit a month, renewing on the
+17th (UTC). The gateway stops billed Gemini requests at the credit. The owner added the `GEMINI_API_KEY` secret on
+2026-12-17.
+
 ### Gateway keys
 
 | Name | Secret | Used by |
@@ -71,16 +80,18 @@ Added to the code on 2026-11-19: one OpenAI key, served separately in OpenAI's f
 | `phone` | `GATEWAY_KEY_PHONE` | The owner's phone (`gateway-keys\phone.txt` on the first PC) |
 | `travelscape` | `GATEWAY_KEY_TRAVELSCAPE` | An app of the owner's; the value isn't stored on the first PC |
 | `kaggle` | `GATEWAY_KEY_KAGGLE` | The owner's Kaggle notebooks (created 2026-12-16; `gateway-keys\kaggle.txt` on the first PC) |
+| `jobpilot`, `myapp`, `fuel`, `ai_human_kiosk` | `GATEWAY_KEY_<NAME>` | The owner's apps, added outside these notes |
 
-All 13 secrets: `ANTHROPIC_KEY_1`–`6`, `GATEWAY_KEY`, `GATEWAY_KEY_LOCAL`, `GATEWAY_KEY_PHONE`,
-`GATEWAY_KEY_TRAVELSCAPE`, `GATEWAY_KEY_KAGGLE`, `NTFY_TOPIC`, `OPENAI_API_KEY`. `DASHBOARD_KEY` is deliberately
-absent (public dashboard).
+All 18 secrets (2026-12-17): `ANTHROPIC_KEY_1`–`6`, `GATEWAY_KEY`, `GATEWAY_KEY_AI_HUMAN_KIOSK`, `GATEWAY_KEY_FUEL`,
+`GATEWAY_KEY_JOBPILOT`, `GATEWAY_KEY_KAGGLE`, `GATEWAY_KEY_LOCAL`, `GATEWAY_KEY_MYAPP`, `GATEWAY_KEY_PHONE`,
+`GATEWAY_KEY_TRAVELSCAPE`, `NTFY_TOPIC`, `OPENAI_API_KEY`, `GEMINI_API_KEY`.
+`DASHBOARD_KEY` is deliberately absent (public dashboard).
 
 ### Settings
 
 In `wrangler.jsonc`: renewal days as above, `MONTHLY_CREDIT_USD` 200, key checks every 60 minutes with
-`claude-opus-5-5` (GPT: a one-token embedding with `text-embedding-3-small`), spending cap $100 per rolling 24 hours
-shared by Claude and GPT, GPT credit settings as above.
+`claude-opus-5-5` (GPT: a one-token embedding with `text-embedding-3-small`), spending cap $250 per rolling 24 hours (raised from $100
+in the Cloudflare dashboard on 2026-12-16) shared by Claude, GPT and Gemini, GPT and Gemini credit settings as above.
 
 ## On a new computer
 
@@ -118,6 +129,8 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 | A seventh account | Code change: `SLOTS` and `Env` in `src/shared.ts`, a `CREDIT_EXPIRY_DAY_7` in `wrangler.jsonc`, then test against the mock |
 | Give an app, device or person access | Add a gateway key: [ADD-KEYS.md](ADD-KEYS.md), part 1. Revoke it by deleting the secret |
 | Rotate `main` | `npx wrangler secret put GATEWAY_KEY`, then update the apps that use it |
+| Gemini requests get `429 RESOURCE_EXHAUSTED` "Gateway stopped Gemini requests" | This cycle's $100 is used (estimated). It resumes at the renewal day, or as old spend leaves the 30-day window while no day is set. To allow more, raise `GEMINI_MONTHLY_CREDIT_USD` and deploy; anything past Google's credit is charged to the card |
+| Gemini's renewal day becomes known, or its key changes | `GEMINI_CREDIT_EXPIRY_DAY` in `wrangler.jsonc` and deploy; `npx wrangler secret put GEMINI_API_KEY`. [ADD-KEYS.md](ADD-KEYS.md), part 4 |
 | The GPT key runs out of credit | GPT requests fail with OpenAI's `429 credit_balance_exhausted` until its renewal (there is no stand-in); the dashboard and phone say so. Claude is not affected |
 | Replace the GPT key, or its credit or renewal day changes | `npx wrangler secret put OPENAI_API_KEY`; amount and day: `OPENAI_MONTHLY_CREDIT_USD` and `OPENAI_CREDIT_EXPIRY_DAY` in `wrangler.jsonc`, deploy, push. [ADD-KEYS.md](ADD-KEYS.md), part 3 |
 | Alerts on a new phone | Install ntfy and subscribe to the topic on server `ntfy.sh`. The topic name is shown in the ntfy app of a phone that's already subscribed (or in `NTFY_TOPIC.txt` on the first PC); if none has it, make a new random one, `npx wrangler secret put NTFY_TOPIC`, and subscribe every phone to it |
@@ -157,10 +170,18 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
   `/openai/v1`. Translating Claude requests to GPT when Claude credit runs out was offered and declined: different
   models, tool formats and caching make the answers differ. It shares the gateway keys, the spending cap, the
   dashboard and alerts, and is stored as slot `100`.
+- **Gemini is a separate entry point that stops at its credit (owner's choice, 2026-12-17).** Same pattern as GPT
+  (slot `200`, `/gemini`, Google's native and OpenAI-compatible formats). Unlike OpenAI, Google keeps charging the card
+  after promotional credit runs out, so the gateway stops billed Gemini requests once its own estimate reaches the
+  monthly credit. That count is also kept in memory, so it holds even when D1 writes fail (see 2026-12-16). Models
+  missing from Google's pricing page (24 of the 52 the key could use on 2026-12-17, e.g. gemini-2.5-pro) count at the
+  dearest listed rates, so they can't slip past the stop at $0.
+- **Only billed requests clear an out-of-credit mark** for GPT and Gemini: model lists and token counts work without
+  credit, and used to send a false "back to normal" alert.
 - **Streamed Chat Completions get `stream_options.include_usage` added** when the caller didn't set it; without it
   OpenAI reports no usage and the spend (and the cap) would miss those requests.
 
-## Facts about Anthropic and OpenAI worth knowing
+## Facts about Anthropic, OpenAI and Google worth knowing
 
 - Max-plan API credit can't be used by Claude Code. Don't set `ANTHROPIC_API_KEY` or `ANTHROPIC_BASE_URL` globally on a
   machine that runs Claude Code.
@@ -174,6 +195,14 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
   type can still read `insufficient_quota`. Its pricing page has a markdown version
   (`developers.openai.com/api/docs/pricing.md`, append `.md` to any docs page). Normal API keys can't read the credit
   balance either.
+- Google (Gemini API): a Prepay billing account stops all keys with `402` at $0; a Postpay account keeps charging the
+  card after promotional credit. Bad keys get `400 API_KEY_INVALID`; limits are `429 RESOURCE_EXHAUSTED`. Usage is in
+  `usageMetadata` (cached tokens are part of `promptTokenCount`; thinking is billed as output). Docs pages have
+  Markdown versions at `<page>.md.txt`, including the pricing page.
+- Cloudflare D1 on the free plan allows 100,000 rows written per day **for the whole account** (all of the owner's
+  databases). The gateway writes about six rows per request, so roughly 16,000 requests in a UTC day fill it; after
+  that every write fails until midnight UTC (error code 7500). `npx wrangler d1 info claude-usage` shows the last 24
+  hours.
 
 ## Open items and ideas
 
@@ -205,6 +234,10 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - **2026-11-11:** code published to GitHub, with the local mock, tests, DEVELOPMENT.md and this handover.
 - **2026-11-19:** GPT (OpenAI) key support: `/openai/v1` entry point, OpenAI prices read daily, GPT on the dashboard
   and in alerts (deployed that day; GPT credit settings deployed 2026-11-25).
-- **2026-12-16:** GPT credit raised to $200 a month.
+- **2026-12-17:** Gemini key support (`/gemini`, credit stop at $100, renewing on the 17th); tested live with the real
+  key (native and OpenAI-compatible). Key 1 replaced again. Key 3's spend lost on 2026-12-16 booked as a
+  $178.07 `(manual adjustment)` (Key 3 shows $200 of $200). Live spending cap ($250) copied into `wrangler.jsonc`.
+- **2026-12-16:** GPT credit raised to $200 a month. A Kaggle job ran ~26,000 requests in a day: D1's daily write
+  limit filled, recording and the spending caps stopped working, and Key 3 was used up unseen.
 - **2026-12-09:** keys 1 and 4 replaced (new accounts, renewing on the 28th and 27th).
 - **2026-12-03:** deployed app budgets, restricted usage reads, GPT background reconciliation, and the dashboard's available credit and model prices. Applied D1 migration `0008`.

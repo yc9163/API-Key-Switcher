@@ -5,6 +5,7 @@
 # without real credentials or credit:
 #   sk-good-*   works        sk-broke   out of credit (until toggled)        sk-revoked   401
 #   sk-openai-good   the GPT key (out of credit while the mock's gptBroke is on)
+#   gem-good   the Gemini key (402 while the mock's geminiBroke is on; a tiny $0.05 credit to try the stop)
 GATEWAY_KEY=local-dev-gateway-key
 GATEWAY_KEY_PHONE=local-dev-phone-key
 GATEWAY_READ_KEY=local-dev-read-key
@@ -14,8 +15,11 @@ ANTHROPIC_KEY_3=sk-revoked
 OPENAI_API_KEY=sk-openai-good
 OPENAI_CREDIT_EXPIRY_DAY=15
 OPENAI_MONTHLY_CREDIT_USD=50
+GEMINI_API_KEY=gem-good
+GEMINI_MONTHLY_CREDIT_USD=0.05
 UPSTREAM_ORIGIN=http://127.0.0.1:8798
 OPENAI_UPSTREAM_ORIGIN=http://127.0.0.1:8798/openai
+GEMINI_UPSTREAM_ORIGIN=http://127.0.0.1:8798/gemini
 NTFY_TOPIC=local-test
 NTFY_SERVER=http://127.0.0.1:8798/__ntfy
 

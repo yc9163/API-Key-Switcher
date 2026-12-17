@@ -107,7 +107,8 @@ export async function handleOpenAI(request: Request, env: Env, ctx: ExecutionCon
       ctx.waitUntil(saveHealth(env, h));
       ctx.waitUntil(keyAlert(env, b.slot, true, reasonFor(h, b)));
     }
-  } else if (keyState.outOfCredit.has(b.slot)) {
+  } else if (route.metered && keyState.outOfCredit.has(b.slot)) {
+    // Only a billed request proves the credit is back: free ones (model lists, token counts) work without it.
     ctx.waitUntil(setOutOfCredit(env, b.slot, null));
     ctx.waitUntil(saveHealth(env, { slot: b.slot, state: 'ok', httpStatus: upstream.status, message: null, organizationId }));
     ctx.waitUntil(keyAlert(env, b.slot, false, ''));

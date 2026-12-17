@@ -1,5 +1,5 @@
 # Shows each key slot's priority, credit expiry, whether the key works, and its Console organization ID
-# (the GPT key, if any, last and without a priority: it only serves /openai requests).
+# (the GPT and Gemini keys, if any, last and without a priority: they only serve /openai and /gemini requests).
 # Checking uses the free model-list endpoint, so it spends no credit.
 # Usage (inside this folder):  powershell -ExecutionPolicy Bypass -File .\gateway-status.ps1
 param([string]$Base = 'https://claude-multi-key-gateway.yunkangchen2017.workers.dev')

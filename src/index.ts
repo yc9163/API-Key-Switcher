@@ -1,7 +1,8 @@
 /** Minimal Anthropic API gateway that pools several Anthropic Console API keys.
  * Native Anthropic protocol only (including SSE streaming): POST /v1/messages,
  * POST /v1/messages/count_tokens, GET /v1/models and GET /v1/models/{id}.
- * An OpenAI key, if configured, is served separately in OpenAI's own format under /openai/v1/... (src/openai.ts).
+ * An OpenAI key, if configured, is served separately in OpenAI's own format under /openai/v1/... (src/openai.ts), and a
+ * Gemini key in Google's formats under /gemini/... (src/gemini.ts).
  * GET /gateway/status reports each key slot's priority, credit expiry, health and organization;
  * GET /gateway/usage pages through the per-request token usage recorded in D1; callers may label requests
  * with an `x-gateway-app: <project>` header for per-project breakdowns. /dashboard serves a live usage
@@ -11,13 +12,15 @@
 import { keyAlert } from './alerts';
 import { checkKeys, creditReturnHint, cycleStartFor, describeHealth, handleDashboard, maybeCheckKeys } from './dashboard';
 import { maybeDiscover } from './discover';
+import { checkGemini, handleGemini } from './gemini';
+import { maybeUpdateGeminiPrices } from './gemini-pricing';
 import { handleOpenAI } from './openai';
 import { maybeReconcileOpenAI } from './openai-background';
 import { maybeUpdateOpenAIPrices } from './openai-pricing';
 import { maybeUpdatePrices } from './pricing';
 import {
   backends, canReadGatewayUsage, classify, cooldownUntil, creditBackAt, error, errorDetails, gatewayKeys, json, keyLabel, keyOrder, keyState,
-  loadOutOfCredit, openaiBackend, openaiOrigin, OUT_OF_CREDIT, sameSecret, setOutOfCredit, upstreamOrigin,
+  geminiBackend, loadOutOfCredit, openaiBackend, openaiOrigin, OUT_OF_CREDIT, providedGatewayKey, sameSecret, setOutOfCredit, upstreamOrigin,
   type Backend, type Env,
 } from './shared';
 import { checkSpendLimit, readHealth, saveHealth, saveUsage, usageRows } from './store';
@@ -50,30 +53,34 @@ function cooldownFor(status: number, retryAfter: string | null): number {
   return 0; // 403 can be model-specific and 5xx/529 are transient: fail over, but don't sideline the key.
 }
 
-/** Priority order plus a free model list per key to confirm it works and learn its organization. The GPT key, if
- * any, comes last with no priority: it only serves /openai requests. */
+/** Priority order plus a free model list per key to confirm it works and learn its organization. The GPT and Gemini
+ * keys, if any, come last with no priority: they only serve /openai and /gemini requests. */
 async function status(env: Env, keys: Backend[], now: number, extra: Record<string, unknown>): Promise<Response> {
   const order = keyOrder(keys, now).map((b) => b.slot);
   const health = await readHealth(env);
-  const gpt = openaiBackend(env, now);
-  const rows = await Promise.all([...keys, ...(gpt ? [gpt] : [])].map(async (b) => {
+  const standalone = [openaiBackend(env, now), geminiBackend(env, now)].filter((b): b is Backend => b !== null);
+  const rows = await Promise.all([...keys, ...standalone].map(async (b) => {
     let keyStatus: number | string;
     let organizationId: string | null = null;
     const isGpt = b.provider === 'openai';
     try {
-      const r = isGpt
-        ? await fetch(`${openaiOrigin(env)}/v1/models`, { headers: { authorization: `Bearer ${b.key}` } })
-        : await fetch(`${upstreamOrigin(env)}/v1/models?limit=1`, { headers: { 'x-api-key': b.key, 'anthropic-version': '2023-06-01' } });
-      await r.body?.cancel();
-      keyStatus = r.status;
-      organizationId = r.headers.get(isGpt ? 'openai-organization' : 'anthropic-organization-id');
+      if (b.provider === 'gemini') {
+        keyStatus = (await checkGemini(env, b)).httpStatus ?? 'unreachable';
+      } else {
+        const r = isGpt
+          ? await fetch(`${openaiOrigin(env)}/v1/models`, { headers: { authorization: `Bearer ${b.key}` } })
+          : await fetch(`${upstreamOrigin(env)}/v1/models?limit=1`, { headers: { 'x-api-key': b.key, 'anthropic-version': '2023-06-01' } });
+        await r.body?.cancel();
+        keyStatus = r.status;
+        organizationId = r.headers.get(isGpt ? 'openai-organization' : 'anthropic-organization-id');
+      }
     } catch {
       keyStatus = 'unreachable';
     }
     const creditBack = keyState.outOfCredit.get(b.slot) ?? 0;
     const h = health.get(b.slot);
     return {
-      slot: b.slot, name: keyLabel(b.slot), provider: b.provider, priority: isGpt ? null : order.indexOf(b.slot) + 1,
+      slot: b.slot, name: keyLabel(b.slot), provider: b.provider, priority: b.provider === 'anthropic' ? order.indexOf(b.slot) + 1 : null,
       credit_expiry_day: b.expiry?.day ?? null, credit_expires_utc: b.expiry?.date ?? 'unknown',
       days_left: b.expiry?.daysLeft ?? null, cooling_down: (cooldownUntil.get(b.slot) ?? 0) > now,
       out_of_credit_until: creditBack > now ? new Date(creditBack).toISOString() : null,
@@ -95,15 +102,14 @@ export default {
     const isStatus = url.pathname === '/gateway/status';
     const isUsage = url.pathname === '/gateway/usage';
     const isOpenAI = url.pathname.startsWith('/openai/'); // its own paths and methods: src/openai.ts
-    const method = isStatus || isUsage ? 'GET' : isOpenAI ? request.method : allowedMethod(url.pathname);
-    if (!method) return error(404, 'Unsupported path. Supported: POST /v1/messages, POST /v1/messages/count_tokens, GET /v1/models, /openai/v1/... (OpenAI format), GET /gateway/status, GET /gateway/usage.');
+    const isGemini = url.pathname.startsWith('/gemini/'); // its own paths and methods: src/gemini.ts
+    const method = isStatus || isUsage ? 'GET' : isOpenAI || isGemini ? request.method : allowedMethod(url.pathname);
+    if (!method) return error(404, 'Unsupported path. Supported: POST /v1/messages, POST /v1/messages/count_tokens, GET /v1/models, /openai/v1/... (OpenAI format), /gemini/... (Gemini formats), GET /gateway/status, GET /gateway/usage.');
     if (request.method !== method) return error(405, 'Method not allowed.');
     const allowed = gatewayKeys(env);
     const readKey = env.GATEWAY_READ_KEY?.trim();
     if (!allowed.length && (!(isStatus || isUsage) || !readKey)) return error(503, 'Gateway is not configured.');
-    // SDKs typically send x-api-key; also accept standard Bearer for convenience.
-    const bearer = request.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1] ?? '';
-    const provided = (request.headers.get('x-api-key') ?? bearer).trim();
+    const provided = providedGatewayKey(request, url);
     let client: string | null = null;
     for (const g of allowed) if (sameSecret(provided, g.key)) client = g.name; // Check all; no early exit.
     const readOnly = !!readKey && sameSecret(provided, readKey);
@@ -124,9 +130,11 @@ export default {
     ctx.waitUntil(maybeCheckKeys(env, now)); // Background key check, at most once per KEY_CHECK_INTERVAL_MINUTES.
     ctx.waitUntil(maybeUpdatePrices(env, now)); // Keeps the price tables current (pricing pages read at most daily).
     ctx.waitUntil(maybeUpdateOpenAIPrices(env, now));
+    ctx.waitUntil(maybeUpdateGeminiPrices(env, now));
     ctx.waitUntil(maybeDiscover(env, now, cycleStartFor(now))); // Models per key, cost-report access (daily).
     ctx.waitUntil(maybeReconcileOpenAI(env, now));
     if (isOpenAI) return handleOpenAI(request, env, ctx, url, client, now);
+    if (isGemini) return handleGemini(request, env, ctx, url, client, now);
     const keys = backends(env, now);
     if (keys.length === 0) return error(503, 'No Anthropic backends configured.');
     const metered = url.pathname === '/v1/messages'; // count_tokens and models are free.

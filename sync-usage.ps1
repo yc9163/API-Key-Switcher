@@ -179,7 +179,7 @@ foreach ($slot in $slots) {
     $ledger.Add([pscustomobject][ordered]@{
       date_utc = '{0:yyyy-MM-dd}' -f $day
       slot = [int]$slot
-      key = $(if ([int]$slot -eq 100) { 'GPT' } else { "Key $slot" }) # slot 100 = the GPT (OpenAI) key
+      key = $(if ([int]$slot -eq 100) { 'GPT' } elseif ([int]$slot -eq 200) { 'Gemini' } else { "Key $slot" }) # slots 100 and 200: the GPT and Gemini keys
       requests = $t.requests
       errors = $t.errors
       input_tokens = $t.input
@@ -226,6 +226,7 @@ foreach ($k in ($d.keys | Sort-Object { if ($null -eq $_.priority) { 999 } else 
   if ($k.outOfCreditUntil) { $state = "OUT OF CREDIT until $($k.outOfCreditUntil.Substring(0, 10))" }
   elseif ($k.health -and $k.health.state -ne 'ok') { $state = "CHECK FAILED: $($k.health.state)" }
   elseif ($k.provider -eq 'openai') { $state = 'ready for GPT' }
+  elseif ($k.provider -eq 'gemini') { $state = 'ready for Gemini' }
   elseif ($k.priority -eq 1) { $state = 'in use' }
   $renew = 'renewal day not set'
   if ($k.nextRenewal) { $renew = "renews $($k.nextRenewal)" }

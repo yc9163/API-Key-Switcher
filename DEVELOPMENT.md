@@ -11,6 +11,7 @@ For what the gateway does and how to use it, see [README.md](README.md).
 4. The response is passed through. Streams go through `meteredStream` (`src/usage.ts`), which keeps only the first and last 16 KB to read the token counts; non-streaming bodies are parsed whole.
 5. In the background (`ctx.waitUntil`) the request is recorded (`src/store.ts`: `usage`, `usage_daily`, `usage_hourly`), and periodic jobs run when due: key checks, the price refreshes, model discovery.
 6. `/openai/v1/...` goes to `src/openai.ts` instead: same gateway keys and spending cap, then the one OpenAI key (no failover; it is never a fallback for Claude). It is recorded with slot `100` (`OPENAI_SLOT`), priced with `src/openai-pricing.ts`, and shown on the dashboard as "GPT".
+7. `/gemini/...` goes to `src/gemini.ts` the same way, with the Gemini key (slot `200`, `GEMINI_SLOT`, priced with `src/gemini-pricing.ts`). It also stops billed requests once the cycle's estimated spend reaches `GEMINI_MONTHLY_CREDIT_USD`, counted in memory as well as in D1, because Google charges the card past promotional credit.
 
 Nothing that records or checks is allowed to fail or slow down a request: every D1 write and outside call is best effort and wrapped in `try`.
 
@@ -26,13 +27,15 @@ Nothing that records or checks is allowed to fail or slow down a request: every 
 | `src/openai.ts` | The GPT entry point (`/openai/v1/...`): routes, passthrough, recording, the GPT key check |
 | `src/openai-background.ts` | Registers background response IDs, retrieves final usage and settles each response once |
 | `src/openai-pricing.ts` | OpenAI price table (refreshed daily from OpenAI's pricing page, built-in fallback) and cost estimate |
+| `src/gemini.ts` | The Gemini entry point (`/gemini/...`, native and OpenAI-compatible): routes, passthrough, the credit stop, recording, the Gemini key check |
+| `src/gemini-pricing.ts` | Gemini price table (refreshed daily from Google's pricing page, built-in fallback) and cost estimate |
 | `src/dashboard.ts` | Key checks (`max_tokens: 0` probes; a one-token embedding for GPT), dashboard routes (`/`, `/dashboard/data`, `/dashboard/check`) and the data the page renders |
 | `src/discover.ts` | Daily model list and cost-report probe per key; Anthropic status page |
 | `src/alerts.ts` | Phone notifications through ntfy, sent once per change (`alert_state`) |
 | `report-template.html` | The whole dashboard UI (vanilla JS + inline SVG). The Worker serves it live; `sync-usage.ps1` embeds a data snapshot into a copy |
 | `migrations/` | D1 schema, applied in filename order |
 | `wrangler.jsonc` | Worker name, D1 binding and plain settings (`vars`) |
-| `dev/mock-anthropic.mjs` | Fake Anthropic API, OpenAI API (under `/openai`) and ntfy for local development |
+| `dev/mock-anthropic.mjs` | Fake Anthropic API, OpenAI API (under `/openai`), Gemini API (under `/gemini`) and ntfy for local development |
 | `test/` | Offline unit tests (`npm test`) |
 | `*.ps1` | Windows helper scripts: usage sync, key management, status, scheduled task |
 
@@ -47,11 +50,11 @@ Nothing that records or checks is allowed to fail or slow down a request: every 
 | `key_state` | Keys that reported running out of credit (Anthropic's "credit balance is too low", OpenAI's `credit_balance_exhausted`), until when |
 | `key_health` | Latest check result per slot, with rate limits and workspace from the response headers |
 | `alert_state` | Last state notified per subject (`key:<slot>`, `cap`) |
-| `settings` | JSON blobs the gateway maintains: `prices`, `openai_prices`, `discovery` |
+| `settings` | JSON blobs the gateway maintains: `prices`, `openai_prices`, `gemini_prices`, `discovery` |
 
 ### Configuration
 
-- **Secrets** (in Cloudflare only; `npx wrangler secret list` shows the names): `GATEWAY_KEY`, `GATEWAY_KEY_<NAME>`, `ANTHROPIC_KEY_1` … `_6`, `OPENAI_API_KEY` (the GPT key, optional), `NTFY_TOPIC`, optionally `DASHBOARD_KEY` (makes the dashboard private).
+- **Secrets** (in Cloudflare only; `npx wrangler secret list` shows the names): `GATEWAY_KEY`, `GATEWAY_KEY_<NAME>`, `ANTHROPIC_KEY_1` … `_6`, `OPENAI_API_KEY` (the GPT key, optional), `GEMINI_API_KEY` (the Gemini key, optional), `NTFY_TOPIC`, optionally `DASHBOARD_KEY` (makes the dashboard private).
 - **Settings** (`vars` in `wrangler.jsonc`, deployed with the code): renewal days, monthly credit, key-check model and interval, spending cap, public URL. Keep every value a **string**; numbers there stop `.dev.vars` from loading under `wrangler dev`.
 - **App budgets and usage permissions:** `APP_DAILY_SPEND_CAP_USD_<NAME>` sets an optional budget per authenticated key. `GATEWAY_USAGE_READERS` lists existing keys that may read raw usage and status. A separate `GATEWAY_READ_KEY` secret grants read-only access.
 - A setting changed in the Cloudflare dashboard is overwritten by the next `npm run deploy`; change it in `wrangler.jsonc` instead. Secrets are never touched by a deploy.
@@ -85,6 +88,8 @@ curl -X POST http://127.0.0.1:8798/__toggle -d '{"broke":false}'       # out-of-
 curl -X POST http://127.0.0.1:8798/__toggle -d '{"overloaded":true}'   # working keys answer 529
 curl -X POST http://127.0.0.1:8798/__toggle -d '{"extraModel":true}'   # a new model appears
 curl -X POST http://127.0.0.1:8798/__toggle -d '{"gptBroke":true}'     # the GPT key runs out of credit
+curl -X POST http://127.0.0.1:8798/__toggle -d '{"geminiBroke":true}'  # Google answers 402 (Prepay balance at $0)
+curl -X POST http://127.0.0.1:8798/__toggle -d '{"geminiRejectStreamOptions":true}'  # OpenAI-format Gemini rejects stream_options
 curl http://127.0.0.1:8798/__hits                                       # requests the gateway sent
 curl http://127.0.0.1:8798/__ntfy                                       # phone notifications it sent
 ```
@@ -92,6 +97,8 @@ curl http://127.0.0.1:8798/__ntfy                                       # phone 
 `POST /cdn-cgi/local/scheduled` is not needed: there is no cron trigger; key checks run on traffic and dashboard loads (`KEY_CHECK_INTERVAL_MINUTES`). Reset local data with `rm -rf .wrangler/state` and `npm run migrate:local`.
 
 GPT requests go to `http://127.0.0.1:8799/openai/v1/...` with `authorization: Bearer local-dev-gateway-key`; the mock's Responses stream ends with a `response.completed` line longer than the 16 KB the gateway keeps, like long real replies.
+
+Gemini requests go to `http://127.0.0.1:8799/gemini/v1beta/models/gemini-3.8-flash:generateContent` with `x-goog-api-key: local-dev-gateway-key` (or `?key=`). `.dev.vars.example` gives the Gemini key a $0.05 credit, so a few dozen requests show the credit stop.
 
 If port 8798 is taken by another program, start the mock with `MOCK_PORT=8797 npm run mock` and change the three `8798` addresses in `.dev.vars` to match.
 
@@ -102,7 +109,7 @@ On Windows, `wrangler dev` processes started in the background survive the termi
 
 ```bash
 npm run check   # TypeScript
-npm test        # offline unit tests: usage parsing/streaming, both pricing pages and cost, OpenAI errors
+npm test        # offline unit tests: usage parsing/streaming, all three pricing pages and cost, OpenAI and Gemini errors
 ```
 
 Add a test in `test/` for any parsing or calculation logic you change. The dashboard has no automated test: check it in a browser against the mock (light and dark mode, and a narrow window for phones).
@@ -129,4 +136,4 @@ Deploys go straight to production: `npm run deploy` from any computer publishes 
 - Remote D1 limits on the free plan: 5 million rows read and 100,000 rows written per day. Each request writes about five rows.
 - In `report-template.html`, the header uses the CSS class `top`; don't reuse it inside other components.
 - `npm test` runs the TypeScript with Node directly, which can't follow extensionless imports such as `./store`. Keep parsing and calculation code in modules with no runtime imports (`usage.ts`, `pricing.ts`, `openai-pricing.ts`, `shared.ts`) so tests can load it.
-- The GPT key uses slot `100` in every table; Claude slots stay 1-6 (more would be 7, 8, ...). The dashboard names and colours keys by slot (`keyName`, `keyColor` in the page; `keyLabel` in `src/shared.ts`).
+- The GPT key uses slot `100` and the Gemini key slot `200` in every table; Claude slots stay 1-6 (more would be 7, 8, ...). The dashboard names and colours keys by slot (`keyName`, `keyColor` in the page; `keyLabel` in `src/shared.ts`).

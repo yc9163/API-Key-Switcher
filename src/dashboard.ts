@@ -2,13 +2,15 @@
 import template from '../report-template.html';
 import { alertsEnabled, keyAlert } from './alerts';
 import { anthropicStatus, discovery, maybeDiscover } from './discover';
+import { checkGemini, geminiCycleStart, geminiReason } from './gemini';
+import { GEMINI_PRICING_URL, geminiPriceCatalog, geminiPriceFor, geminiPriceState, maybeUpdateGeminiPrices } from './gemini-pricing';
 import { checkOpenAI, reasonFor } from './openai';
 import { maybeReconcileOpenAI, openaiBackgroundCounts } from './openai-background';
 import { maybeUpdateOpenAIPrices, OPENAI_PRICING_URL, openaiPriceCatalog, openaiPriceFor, openaiPriceState } from './openai-pricing';
 import { claudePriceCatalog, estimateCost, maybeUpdatePrices, priceFor, priceState, PRICING_URL } from './pricing';
 import {
   addDays, allKeys, backends, classify, creditBackAt, cycleStart, DAY_MS, error, errorDetails, json, keyLabel, keyOrder,
-  keyState, loadOutOfCredit, monthlyCredit, nextRenewalAfter, OPENAI_SLOT, sameSecret, setOutOfCredit, spendCap,
+  keyState, loadOutOfCredit, monthlyCredit, nextRenewalAfter, GEMINI_SLOT, OPENAI_SLOT, sameSecret, setOutOfCredit, spendCap,
   spendWindowStart, UNUSABLE, upstreamOrigin, utcDay, utcHour, type Backend, type Env,
 } from './shared';
 import { dailyUpsert, healthUpsert, readHealth, spendInWindow, type HealthResult } from './store';
@@ -59,6 +61,7 @@ export async function checkKeys(env: Env, now: number): Promise<void> {
   const model = env.HEALTH_CHECK_MODEL || 'claude-opus-5-5';
   const results = await Promise.all(keys.map(async (b) => {
     if (b.provider === 'openai') return { b, text: '', h: await checkOpenAI(env, b) };
+    if (b.provider === 'gemini') return { b, text: '', h: await checkGemini(env, b) };
     let status = 0;
     let text = '';
     let headers: Headers | null = null;
@@ -106,7 +109,10 @@ export async function checkKeys(env: Env, now: number): Promise<void> {
   }
   // Phone notifications for keys that stopped working or came back (warnings like rate limits don't notify).
   await Promise.all(results.map(({ b, h }) => {
-    if (UNUSABLE.has(h.state)) return keyAlert(env, b.slot, true, b.provider === 'openai' ? reasonFor(h, b) : describeHealth(h, b));
+    if (UNUSABLE.has(h.state)) {
+      const reason = b.provider === 'openai' ? reasonFor(h, b) : b.provider === 'gemini' ? geminiReason(h, b) : describeHealth(h, b);
+      return keyAlert(env, b.slot, true, reason);
+    }
     if (h.state === 'ok') return keyAlert(env, b.slot, false, creditReturned.has(b.slot) ? creditReturnHint(b, now) : '');
     return Promise.resolve();
   }));
@@ -183,7 +189,8 @@ export async function dashboardData(env: Env, now: number) {
   const status = await anthropicStatus(now);
   const keyData = keys.map((b) => {
     const renewDay = b.expiry?.day ?? null;
-    const start = renewDay ? cycleStart(today, renewDay) : null;
+    // Without a renewal day, Gemini shows the last 30 days: the same window its credit stop counts.
+    const start = renewDay ? cycleStart(today, renewDay) : b.provider === 'gemini' ? geminiCycleStart(b, now) : null;
     const next = renewDay && start ? nextRenewalAfter(start, renewDay) : null;
     const h = health.get(b.slot);
     const creditBack = keyState.outOfCredit.get(b.slot) ?? 0;
@@ -214,7 +221,7 @@ export async function dashboardData(env: Env, now: number) {
   // Base prices of the models seen, so the page can split cost by token type and work out cache savings.
   const prices: Record<string, number[]> = {};
   for (const r of rows) {
-    const p = r.model ? priceFor(r.model) ?? openaiPriceFor(r.model) : null;
+    const p = r.model ? priceFor(r.model) ?? openaiPriceFor(r.model) ?? geminiPriceFor(r.model) : null;
     if (p) prices[r.model] = p;
   }
 
@@ -225,8 +232,9 @@ export async function dashboardData(env: Env, now: number) {
   const burnPerDay = sum((r) => r.day >= windowStart) / days;
   // Each provider's credit is only spent by its own requests, so projections use each one's own pace.
   const burnByProvider = {
-    anthropic: sum((r) => r.day >= windowStart && r.slot !== OPENAI_SLOT) / days,
+    anthropic: sum((r) => r.day >= windowStart && r.slot !== OPENAI_SLOT && r.slot !== GEMINI_SLOT) / days,
     openai: sum((r) => r.day >= windowStart && r.slot === OPENAI_SLOT) / days,
+    gemini: sum((r) => r.day >= windowStart && r.slot === GEMINI_SLOT) / days,
   };
 
   return {
@@ -245,6 +253,7 @@ export async function dashboardData(env: Env, now: number) {
     modelPrices: [
       ...(keys.some((b) => b.provider === 'anthropic') ? claudePriceCatalog() : []),
       ...(keys.some((b) => b.provider === 'openai') ? openaiPriceCatalog() : []),
+      ...(keys.some((b) => b.provider === 'gemini') ? geminiPriceCatalog() : []),
     ],
     gptBackground: await openaiBackgroundCounts(env),
     // One row per UTC hour with usage: [hour 'YYYY-MM-DDTHH', requests, cost]; the page maps it to local time.
@@ -254,7 +263,9 @@ export async function dashboardData(env: Env, now: number) {
     // Where cost estimates come from: Anthropic's pricing page (read daily) or the built-in table.
     pricing: { source: priceState.table ? PRICING_URL : 'built-in', fetchedAt: priceState.fetchedAt, error: priceState.error,
       openai: keys.some((b) => b.provider === 'openai') ? { source: openaiPriceState.table ? OPENAI_PRICING_URL : 'built-in',
-        fetchedAt: openaiPriceState.fetchedAt, error: openaiPriceState.error } : null },
+        fetchedAt: openaiPriceState.fetchedAt, error: openaiPriceState.error } : null,
+      gemini: keys.some((b) => b.provider === 'gemini') ? { source: geminiPriceState.table ? GEMINI_PRICING_URL : 'built-in',
+        fetchedAt: geminiPriceState.fetchedAt, error: geminiPriceState.error } : null },
     // Found through Anthropic's APIs (src/discover.ts): models each key can use, cost-report access, service status.
     models: Object.entries(discovery.models)
       .map(([id, m]) => ({ id, name: m.name, created: m.created, maxInput: m.maxInput, maxOutput: m.maxOutput,
@@ -314,6 +325,7 @@ async function dataResponse(env: Env, now: number, fresh: boolean): Promise<Resp
     await maybeCheckKeys(env, now); // Opening the page after a quiet spell shows fresh key status.
     await maybeUpdatePrices(env, now);
     await maybeUpdateOpenAIPrices(env, now);
+    await maybeUpdateGeminiPrices(env, now);
     await maybeDiscover(env, now, cycleStartFor(now));
     const data = await dashboardData(env, now);
     const latestCheck = Math.max(0, ...data.keys.map((k) => (k.health ? Date.parse(k.health.checkedAt) : 0)));

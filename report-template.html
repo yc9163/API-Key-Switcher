@@ -19,6 +19,7 @@
     --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a;
     --series-4: #eda100; --series-5: #e87ba4; --series-6: #008300;
     --series-7: #6250d6; /* the GPT key */
+    --series-8: #e34948; /* the Gemini key */
     --other: #898781;
     --meter-fill: #2a78d6; --meter-track: #cde2fb;
     /* sequential blue for the heatmap, near zero receding toward the surface */
@@ -34,6 +35,7 @@
       --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
       --series-4: #c98500; --series-5: #d55181; --series-6: #008300;
       --series-7: #9085e9;
+      --series-8: #e66767;
       --meter-fill: #3987e5; --meter-track: color-mix(in srgb, #3987e5 18%, #1a1a19);
       --seq-0: #232321; --seq-1: #0d366b; --seq-2: #184f95; --seq-3: #256abf; --seq-4: #3987e5; --seq-5: #86b6ef;
     }
@@ -254,11 +256,14 @@ const DATA = /*__DATA__*/null;
   const REFRESH_MS = 60000;
   const KEY_CHECK_APP = '(key check)';
   const GPT_SLOT = 100; // the OpenAI key's slot in the usage tables
+  const GEMINI_SLOT = 200; // the Gemini key's
   // Names and colours follow the key: Claude keys use their slot's colour, the GPT key the seventh.
-  const keyName = (slot) => (Number(slot) === GPT_SLOT ? 'GPT' : `Key ${slot}`);
-  const keyColor = (slot) => (Number(slot) === GPT_SLOT ? 'var(--series-7)' : slot >= 1 && slot <= 6 ? `var(--series-${slot})` : 'var(--other)');
-  const isGpt = (k) => k.provider === 'openai';
-  const providerName = (k) => (isGpt(k) ? 'OpenAI' : 'Anthropic');
+  const keyName = (slot) => (Number(slot) === GPT_SLOT ? 'GPT' : Number(slot) === GEMINI_SLOT ? 'Gemini' : `Key ${slot}`);
+  const keyColor = (slot) => (Number(slot) === GPT_SLOT ? 'var(--series-7)' : Number(slot) === GEMINI_SLOT ? 'var(--series-8)'
+    : slot >= 1 && slot <= 6 ? `var(--series-${slot})` : 'var(--other)');
+  // GPT and Gemini each have one key with its own entry point; Claude keys stand in for each other.
+  const isGpt = (k) => k.provider === 'openai' || k.provider === 'gemini';
+  const providerName = (k) => (k.provider === 'openai' ? 'OpenAI' : k.provider === 'gemini' ? 'Google' : 'Anthropic');
   const $ = (id) => document.getElementById(id);
   const SVGNS = 'http://www.w3.org/2000/svg';
   function el(tag, attrs, ...kids) {
@@ -329,7 +334,7 @@ const DATA = /*__DATA__*/null;
     if (h && HEALTH[h.state]) return { kind: HEALTH[h.state][0], label: HEALTH[h.state][1] + (HEALTH[h.state][0] === 'critical' ? code : '') };
     if (k.keyStatus !== undefined && k.keyStatus !== 200) return { kind: 'critical', label: `Key error (${k.keyStatus})` };
     if (k.coolingDown) return { kind: 'warning', label: 'Rate limited, paused' };
-    if (isGpt(k)) return { kind: 'good', label: 'Ready for GPT' };
+    if (isGpt(k)) return { kind: 'good', label: `Ready for ${keyName(k.slot)}` };
     if (k.priority === 1) return { kind: 'good', label: 'In use' };
     return { kind: 'neutral', label: `Standby (#${k.priority})` };
   }
@@ -345,7 +350,7 @@ const DATA = /*__DATA__*/null;
   // separately, each with its own pace: a Claude request can't use GPT credit, and the other way round.
   function projectedUnused(D, statuses) {
     let total = null;
-    for (const provider of ['anthropic', 'openai']) {
+    for (const provider of ['anthropic', 'openai', 'gemini']) {
       const keys = D.keys.filter((k) => (k.provider || 'anthropic') === provider && k.renewDay && k.nextRenewal && k.credit);
       if (!keys.length) continue;
       const routable = keys.filter((k) => isOutOfCredit(k) || statuses.get(k.slot).kind !== 'critical');
@@ -580,7 +585,6 @@ const DATA = /*__DATA__*/null;
     const pool = available.reduce((sum, k) => sum + k.credit, 0);
     const blocked = counted.filter((k) => !available.includes(k)).reduce((sum, k) => sum + remainingCredit(k), 0);
     const claude = D.keys.filter((k) => !isGpt(k));
-    const hasGpt = D.keys.some(isGpt);
 
     // Rolling 24-hour spending cap (the gateway pauses requests at the cap).
     const cap = D.cap || { limit: 0, spent24h: 0 };
@@ -616,13 +620,14 @@ const DATA = /*__DATA__*/null;
     const banner = $('banner');
     banner.hidden = down.length === 0 && !capHit;
     if (!banner.hidden) {
-      // Claude keys stand in for each other; the GPT key has no stand-in.
+      // Claude keys stand in for each other; the GPT and Gemini keys have no stand-in.
       const claudeDown = down.filter((k) => !isGpt(k)).length;
-      const gptDown = down.some(isGpt);
-      const gptNote = gptDown ? (claudeDown ? " The GPT key can't be used either: GPT requests will fail." : '') : '';
+      const others = down.filter(isGpt).map((k) => keyName(k.slot));
+      const otherList = others.join(' and ');
+      const gptNote = others.length && claudeDown ? ` The ${otherList} key${others.length > 1 ? 's' : ''} can't be used either.` : '';
       const headline = (capHit
         ? (down.length ? `Daily spending cap reached, and ${down.length} key${down.length > 1 ? 's' : ''} can't be used.` : 'Daily spending cap reached: new requests are paused.')
-        : !claudeDown ? "The GPT key can't be used: GPT requests through the gateway will fail. Claude is not affected."
+        : !claudeDown ? `The ${otherList} key${others.length > 1 ? 's' : ''} can't be used: ${otherList} requests through the gateway will fail. Claude is not affected.`
         : claudeDown === claude.length ? `No Claude key can be used: Claude requests through the gateway will fail.${gptNote}`
         : `${claudeDown} Claude key${claudeDown > 1 ? 's' : ''} can't be used. Claude requests are going to your other keys.${gptNote}`);
       const items = down.map((k) => `${keyName(k.slot)}: ${statuses.get(k.slot).label}` + (k.health && k.health.message ? ` - ${k.health.message}` : ''));
@@ -663,7 +668,8 @@ const DATA = /*__DATA__*/null;
     );
     const every = D.checkIntervalMinutes || 60;
     $('credit-sub').textContent = 'Claude requests use the key whose credit expires soonest until it runs out or fails' +
-      (hasGpt ? '; GPT requests (/openai/v1) use the GPT key. ' : '. ') +
+      (D.keys.some((k) => k.provider === 'openai') ? '; GPT requests (/openai/v1) use the GPT key' : '') +
+      (D.keys.some((k) => k.provider === 'gemini') ? '; Gemini requests (/gemini) use the Gemini key, and stop when its monthly credit is used' : '') + '. ' +
       `Keys are checked automatically about every ${every % 60 ? `${every} minutes` : every === 60 ? 'hour' : `${every / 60} hours`} ` +
       '(when the gateway is used or this page is open), and right away when a request runs into a problem.';
     // Whether Anthropic's cost report (exact spend) accepts the keys; it normally needs an Admin API key.
@@ -680,6 +686,10 @@ const DATA = /*__DATA__*/null;
     if (op) $('pricing-note').textContent += op.fetchedAt
       ? `; GPT amounts from OpenAI's pricing page (read ${fmtDay(Date.parse(op.fetchedAt))}${op.error ? `; the latest check failed: ${op.error}` : ''})`
       : `; GPT amounts from the built-in OpenAI price list${op.error ? ` (reading OpenAI's pricing page failed: ${op.error})` : ''}`;
+    const gp = pr && pr.gemini;
+    if (gp) $('pricing-note').textContent += gp.fetchedAt
+      ? `; Gemini amounts from Google's pricing page (read ${fmtDay(Date.parse(gp.fetchedAt))}${gp.error ? `; the latest check failed: ${gp.error}` : ''})`
+      : `; Gemini amounts from the built-in Gemini price list${gp.error ? ` (reading Google's pricing page failed: ${gp.error})` : ''}`;
     $('alerts-note').textContent = D.alertsEnabled
       ? 'Phone alerts are on (ntfy): keys that stop working or come back, and the spending cap.'
       : 'Phone alerts are off.';
@@ -699,14 +709,16 @@ const DATA = /*__DATA__*/null;
       const width = k.credit ? Math.min(100, (used / k.credit) * 100) : 0;
       const who = providerName(k);
       let message = null;
-      if (empty) {
+      if (empty && k.provider === 'gemini') {
+        message = `This cycle's Gemini credit is used up (${usd(k.cycleToDate)} estimated through the gateway). The gateway stops Gemini requests at the credit, because Google would otherwise charge the billing account's card.`;
+      } else if (empty) {
         message = outside >= 1
           ? `${who} says this key's credit is used up. ${usd(k.cycleToDate)} of it went through the gateway; about ${usd(outside)} was used outside it (other keys or apps in this organization).`
           : `${who} says this key's credit is used up.`;
       } else if (k.health && k.health.state !== 'ok' && k.health.message) {
         message = `${who}: ${k.health.message}`;
       } else if (!k.credit) {
-        message = 'Monthly credit amount not set (OPENAI_MONTHLY_CREDIT_USD in wrangler.jsonc): spend is shown without a meter.';
+        message = `Monthly credit amount not set (${k.provider === 'gemini' ? 'GEMINI' : 'OPENAI'}_MONTHLY_CREDIT_USD in wrangler.jsonc): spend is shown without a meter.`;
       }
       const checkText = k.health
         ? `${k.health.state === 'ok' ? 'OK' : (HEALTH[k.health.state] || ['', k.health.state])[1]} · ${ago(k.health.checkedAt)}`
@@ -723,7 +735,8 @@ const DATA = /*__DATA__*/null;
           k.credit ? el('div', { class: 'meter', role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': k.credit, 'aria-valuenow': used.toFixed(2),
             'aria-label': `${keyName(k.slot)} credit used` }, el('div', { style: `width:${width}%` })) : null),
         el('div', { 'data-label': 'Renews' }, k.renewDay
-          ? `${fmtDay(parseDay(k.nextRenewal))} · in ${k.daysLeft} day${k.daysLeft === 1 ? '' : 's'}` : 'not set'),
+          ? `${fmtDay(parseDay(k.nextRenewal))} · in ${k.daysLeft} day${k.daysLeft === 1 ? '' : 's'}`
+          : k.provider === 'gemini' ? 'not set · last 30 days counted' : 'not set'),
         el('div', { class: 'num', 'data-label': 'Today' }, usd(k.today)),
         el('div', { 'data-label': 'Last check' }, checkText),
         message ? el('p', { class: 'kmsg' }, message) : null);
