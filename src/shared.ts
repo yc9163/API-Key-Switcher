@@ -32,6 +32,10 @@ export interface Env {
   OPENAI_CREDIT_EXPIRY_DAY?: string; // Day of the month (UTC) its monthly credit expires; "0" or unset = unknown.
   OPENAI_MONTHLY_CREDIT_USD?: string; // Credit it receives per billing cycle; "0" or unset = unknown.
   OPENAI_CHECK_MODEL?: string; // Model the key check sends a one-token embedding request to.
+  // A second OpenAI key (another organization's credit), with its own renewal day and monthly credit.
+  OPENAI_API_KEY_2?: string;
+  OPENAI_CREDIT_EXPIRY_DAY_2?: string;
+  OPENAI_MONTHLY_CREDIT_USD_2?: string;
   // One Gemini key, served at /gemini/... in Google's own formats (native and OpenAI-compatible); never a fallback.
   GEMINI_API_KEY?: string;
   // Google adds GEMINI_MONTHLY_CREDIT_USD every month and each grant lasts a year, so unused credit carries over. The
@@ -49,8 +53,11 @@ export type Provider = 'anthropic' | 'openai' | 'gemini';
 export interface Backend { slot: number; key: string; expiry: Expiry | null; provider: Provider }
 
 export const SLOTS = [1, 2, 3, 4, 5, 6];
-// The OpenAI key's slot number in the usage tables and key state (far from the Anthropic slots, which may grow).
+// The OpenAI keys' slot numbers in the usage tables and key state (far from the Anthropic slots, which may grow):
+// 100 for OPENAI_API_KEY, 101 for OPENAI_API_KEY_2.
 export const OPENAI_SLOT = 100;
+export const OPENAI_SLOTS = [100, 101];
+export const isOpenAISlot = (slot: number): boolean => slot >= 100 && slot < 200;
 export const GEMINI_SLOT = 200;
 export const ANTHROPIC_ORIGIN = 'https://api.anthropic.com';
 export const OPENAI_ORIGIN = 'https://api.openai.com';
@@ -93,7 +100,7 @@ export const openaiOrigin = (env: Env): string => env.OPENAI_UPSTREAM_ORIGIN || 
 export const geminiOrigin = (env: Env): string => env.GEMINI_UPSTREAM_ORIGIN || GEMINI_ORIGIN;
 /** How a key slot is named on the dashboard and in notifications. */
 export const keyLabel = (slot: number): string =>
-  slot === OPENAI_SLOT ? 'GPT' : slot === GEMINI_SLOT ? 'Gemini' : `Key ${slot}`;
+  isOpenAISlot(slot) ? `GPT ${slot - OPENAI_SLOT + 1}` : slot === GEMINI_SLOT ? 'Gemini' : `Key ${slot}`;
 
 /** The gateway key a caller sent: x-api-key (Anthropic SDKs), Authorization: Bearer (OpenAI SDKs), and for
  * /gemini paths also x-goog-api-key or ?key= (how Google's SDKs and examples send an API key). */
@@ -161,10 +168,14 @@ export function backends(env: Env, now: number): Backend[] {
     .filter(({ key }) => key.length > 0);
 }
 
-/** The OpenAI key, if one is configured. Kept out of backends(): Claude requests never fail over to it. */
-export function openaiBackend(env: Env, now: number): Backend | null {
-  const key = env.OPENAI_API_KEY?.trim() ?? '';
-  return key ? { slot: OPENAI_SLOT, key, expiry: nextExpiry(Number(env.OPENAI_CREDIT_EXPIRY_DAY ?? 0), now), provider: 'openai' } : null;
+/** The configured OpenAI keys (GPT 1, GPT 2). Kept out of backends(): Claude requests never fail over to them. */
+export function openaiBackends(env: Env, now: number): Backend[] {
+  const vars = env as unknown as Record<string, string | undefined>;
+  return OPENAI_SLOTS.map((slot, i) => {
+    const suffix = i ? `_${i + 1}` : '';
+    return { slot, key: String(vars[`OPENAI_API_KEY${suffix}`] ?? '').trim(), provider: 'openai' as const,
+      expiry: nextExpiry(Number(vars[`OPENAI_CREDIT_EXPIRY_DAY${suffix}`] ?? 0), now) };
+  }).filter(({ key }) => key.length > 0);
 }
 
 /** First Gemini grant the balance counts from: GEMINI_CREDIT_SINCE, or today if it isn't a valid date. */
@@ -180,12 +191,13 @@ export function geminiBackend(env: Env, now: number): Backend | null {
 
 /** Every configured key, Anthropic first: what the dashboard, key checks and alerts cover. */
 export function allKeys(env: Env, now: number): Backend[] {
-  return [...backends(env, now), ...[openaiBackend(env, now), geminiBackend(env, now)].filter((b): b is Backend => b !== null)];
+  const gemini = geminiBackend(env, now);
+  return [...backends(env, now), ...openaiBackends(env, now), ...(gemini ? [gemini] : [])];
 }
 
 /** Credit a key receives per billing cycle (0 = not set). */
 export const monthlyCredit = (env: Env, b: Backend): number =>
-  b.provider === 'openai' ? Math.max(0, Number(env.OPENAI_MONTHLY_CREDIT_USD) || 0)
+  b.provider === 'openai' ? Math.max(0, Number(b.slot === OPENAI_SLOT ? env.OPENAI_MONTHLY_CREDIT_USD : env.OPENAI_MONTHLY_CREDIT_USD_2) || 0)
   : b.provider === 'gemini' ? Math.max(0, Number(env.GEMINI_MONTHLY_CREDIT_USD) || 0)
   : Number(env.MONTHLY_CREDIT_USD) || 200;
 

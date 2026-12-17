@@ -10,6 +10,8 @@
 // OpenAI side, under /openai (OPENAI_UPSTREAM_ORIGIN=http://127.0.0.1:8798/openai), by Authorization: Bearer:
 //   sk-openai-good    chat completions, responses (streaming too) and embeddings; 429 credit_balance_exhausted
 //                     while state.gptBroke is true
+//   sk-openai-two     a second OpenAI organization: the same, out of credit while state.gpt2Broke is true. A stored
+//                     response (previous_response_id, GET /v1/responses/{id}) is only found with the key that made it
 // Gemini side, under /gemini (GEMINI_UPSTREAM_ORIGIN=http://127.0.0.1:8798/gemini), by x-goog-api-key (native) or
 // Authorization: Bearer (OpenAI-compatible):
 //   gem-good          generateContent, streamGenerateContent (alt=sse and JSON array), countTokens, embedContent,
@@ -23,7 +25,8 @@
 import http from 'node:http';
 
 const PORT = Number(process.env.MOCK_PORT || 8798);
-const state = { broke: true, overloaded: false, extraModel: false, gptBroke: false, geminiBroke: false };
+const state = { broke: true, overloaded: false, extraModel: false, gptBroke: false, gpt2Broke: false, geminiBroke: false };
+const responseOwner = new Map(); // response id -> the OpenAI key that created it
 
 // OpenAI usage objects as the real API returns them: Responses (with 30-minute and 12-hour cache writes) and Chat.
 const RESPONSES_USAGE = { input_tokens: 12000, input_tokens_details: { cached_tokens: 4000, cache_write_tokens: 7000,
@@ -38,11 +41,16 @@ function openai(req, res, url, request, json) {
   const path = url.pathname.slice('/openai'.length);
   hits.push({ key, path: `/openai${path}`, maxTokens: request.max_output_tokens ?? request.max_completion_tokens ?? null,
     streamOptions: request.stream_options ?? null });
-  const headers = { 'openai-organization': 'user-mockorganization', 'x-request-id': `req_oa_${hits.length}`,
+  const headers = { 'openai-organization': key === 'sk-openai-two' ? 'user-mocksecond' : 'user-mockorganization', 'x-request-id': `req_oa_${hits.length}`,
     'x-ratelimit-limit-requests': '5000', 'x-ratelimit-limit-tokens': '4000000' };
   const fail = (status, type, code, message) => json(status, { error: { message, type, param: null, code } }, headers);
-  if (key !== 'sk-openai-good') return fail(401, 'invalid_request_error', 'invalid_api_key', 'Incorrect API key provided.');
-  if (state.gptBroke && req.method === 'POST' && path !== '/v1/responses/input_tokens') {
+  if (key !== 'sk-openai-good' && key !== 'sk-openai-two') return fail(401, 'invalid_request_error', 'invalid_api_key', 'Incorrect API key provided.');
+  const broke = key === 'sk-openai-two' ? state.gpt2Broke : state.gptBroke;
+  const prev = request.previous_response_id;
+  if (prev && responseOwner.has(prev) && responseOwner.get(prev) !== key) {
+    return fail(404, 'invalid_request_error', 'previous_response_not_found', `Previous response with id '${prev}' not found.`);
+  }
+  if (broke && req.method === 'POST' && path !== '/v1/responses/input_tokens') {
     return fail(429, 'insufficient_quota', 'credit_balance_exhausted', 'Your organization has no prepaid credits remaining.');
   }
   const model = request.model || 'gpt-6.1-sol';
@@ -68,7 +76,8 @@ function openai(req, res, url, request, json) {
   if (path === '/v1/responses') {
     // A long reply: response.completed repeats it, so its line is longer than the tail the gateway keeps.
     const text = 'All work and no play. '.repeat(request.stream ? 1500 : 2);
-    const id = request.background ? `resp_mock_${hits.length}` : 'resp_mock';
+    const id = `resp_mock_${hits.length}`;
+    responseOwner.set(id, key);
     const response = (status, usage) => ({ id, object: 'response', status, model: `${model}-2026-09-30`,
       output: status === 'completed' ? [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }] : [],
       service_tier: tier, tools: [], usage, metadata: {}, background: !!request.background });
@@ -88,7 +97,7 @@ function openai(req, res, url, request, json) {
   const match = req.method === 'GET' ? /^\/v1\/responses\/(resp_mock_\d+)$/.exec(path) : null;
   if (match) {
     const job = backgroundResponses.get(match[1]);
-    if (!job) return fail(404, 'invalid_request_error', 'not_found', 'No such response.');
+    if (!job || responseOwner.get(match[1]) !== key) return fail(404, 'invalid_request_error', 'not_found', 'No such response.');
     const ready = job.polls++ > 0;
     return json(200, job.response(ready ? 'completed' : 'in_progress', ready ? RESPONSES_USAGE : null), headers);
   }

@@ -40,6 +40,10 @@
     "OPENAI_MONTHLY_CREDIT_USD": "200",
     // Model the GPT key check sends a one-token embedding request to (about $0.00000002 per check).
     "OPENAI_CHECK_MODEL": "text-embedding-3-small",
+    // GPT key 2 (secret OPENAI_API_KEY_2), another OpenAI organization: renewal day and monthly credit. GPT requests use
+    // the key whose credit expires soonest first and switch to the other when it runs out or fails.
+    "OPENAI_CREDIT_EXPIRY_DAY_2": "13",
+    "OPENAI_MONTHLY_CREDIT_USD_2": "200",
     // The Gemini key (secret GEMINI_API_KEY), served in Google's formats at /gemini/.... Google adds
     // GEMINI_MONTHLY_CREDIT_USD every month on the day of GEMINI_CREDIT_SINCE (the first grant counted) and each grant
     // expires a year later, so unused credit carries over. The gateway keeps that balance (soonest-expiring credit spent

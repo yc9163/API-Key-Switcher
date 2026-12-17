@@ -10,7 +10,7 @@ import { maybeUpdateOpenAIPrices, OPENAI_PRICING_URL, openaiPriceCatalog, openai
 import { claudePriceCatalog, estimateCost, maybeUpdatePrices, priceFor, priceState, PRICING_URL } from './pricing';
 import {
   addDays, allKeys, backends, classify, creditBackAt, cycleStart, DAY_MS, error, errorDetails, json, keyLabel, keyOrder,
-  keyState, loadOutOfCredit, monthlyCredit, nextRenewalAfter, GEMINI_SLOT, OPENAI_SLOT, sameSecret, setOutOfCredit, spendCap,
+  keyState, loadOutOfCredit, monthlyCredit, nextRenewalAfter, GEMINI_SLOT, isOpenAISlot, openaiBackends, sameSecret, setOutOfCredit, spendCap,
   spendWindowStart, UNUSABLE, upstreamOrigin, utcDay, utcHour, type Backend, type Env,
 } from './shared';
 import { dailyUpsert, healthUpsert, readHealth, spendInWindow, type HealthResult } from './store';
@@ -182,7 +182,8 @@ export async function dashboardData(env: Env, now: number) {
   const windowFrom = spendWindowStart(now);
   const spent24h = hourly.filter((h) => h.hour >= windowFrom).reduce((a, h) => a + h.est_cost_usd, 0);
   const health = await readHealth(env);
-  const order = keyOrder(backends(env, now), now).map((b) => b.slot); // Claude failover order; GPT has none
+  const order = keyOrder(backends(env, now), now).map((b) => b.slot); // Claude failover order
+  const gptOrder = keyOrder(openaiBackends(env, now), now).map((b) => b.slot); // GPT keys have their own
   const sum = (filter: (r: DailyRow) => boolean) => rows.filter(filter).reduce((a, r) => a + r.est_cost_usd, 0);
 
   const checkModel = env.HEALTH_CHECK_MODEL || 'claude-opus-5-5';
@@ -202,7 +203,7 @@ export async function dashboardData(env: Env, now: number) {
       slot: b.slot,
       label: keyLabel(b.slot),
       provider: b.provider,
-      priority: b.provider === 'anthropic' ? order.indexOf(b.slot) + 1 : null,
+      priority: b.provider === 'anthropic' ? order.indexOf(b.slot) + 1 : b.provider === 'openai' ? gptOrder.indexOf(b.slot) + 1 : null,
       renewDay,
       cycleStart: start,
       nextRenewal: next,
@@ -239,8 +240,8 @@ export async function dashboardData(env: Env, now: number) {
   const burnPerDay = sum((r) => r.day >= windowStart) / days;
   // Each provider's credit is only spent by its own requests, so projections use each one's own pace.
   const burnByProvider = {
-    anthropic: sum((r) => r.day >= windowStart && r.slot !== OPENAI_SLOT && r.slot !== GEMINI_SLOT) / days,
-    openai: sum((r) => r.day >= windowStart && r.slot === OPENAI_SLOT) / days,
+    anthropic: sum((r) => r.day >= windowStart && !isOpenAISlot(r.slot) && r.slot !== GEMINI_SLOT) / days,
+    openai: sum((r) => r.day >= windowStart && isOpenAISlot(r.slot)) / days,
     gemini: sum((r) => r.day >= windowStart && r.slot === GEMINI_SLOT) / days,
   };
 

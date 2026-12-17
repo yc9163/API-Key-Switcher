@@ -2,7 +2,7 @@
  * 24-hour spending cap. Each change is sent once: alert_state records the last state notified, and only the
  * instance whose conditional write succeeds sends. Everything here is best effort and never blocks a request. */
 import {
-  backends, cycleStart, GEMINI_SLOT, keyLabel, monthlyCredit, OPENAI_SLOT, spendCap, utcDay,
+  backends, cycleStart, GEMINI_SLOT, isOpenAISlot, keyLabel, monthlyCredit, openaiBackends, spendCap, utcDay,
   type Backend, type Env, type HealthState,
 } from './shared';
 
@@ -66,17 +66,27 @@ export async function keyAlert(env: Env, slot: number, down: boolean, reason: st
       : await db.prepare(`UPDATE alert_state SET value = 'ok', updated_at = ?2 WHERE name = ?1 AND value = 'down'`)
           .bind(`key:${slot}`, now).run();
     if (!changed.meta.changes) return;
-    if (slot === OPENAI_SLOT || slot === GEMINI_SLOT) {
-      // The GPT and Gemini keys have no stand-in: while one is down, its requests through the gateway fail.
+    if (isOpenAISlot(slot) || slot === GEMINI_SLOT) {
+      // The GPT keys stand in for each other; Gemini has no stand-in. Claude is never affected.
       const name = keyLabel(slot);
+      const family = isOpenAISlot(slot) ? 'GPT' : 'Gemini';
+      let usable = 0;
+      let total = 1;
+      if (isOpenAISlot(slot)) {
+        total = openaiBackends(env, Date.now()).length;
+        const gptDown = await db.prepare(`SELECT COUNT(*) AS n FROM alert_state WHERE name LIKE 'key:1__' AND value = 'down'`).first<{ n: number }>();
+        usable = Math.max(0, total - (gptDown?.n ?? 0));
+      }
       await notify(env, down
-        ? { title: `${name} key 不可用`, message: `${name}: ${reason}\n经过 gateway 的 ${name} 请求现在都会失败（Claude 不受影响）。`, priority: 'high', tags: ['rotating_light'] }
+        ? { title: `${name} key 不可用`, message: `${name}: ${reason}\n${usable ? `${family} 请求已自动转到其他 ${family} key（还有 ${usable}/${total} 个可用）。` : `经过 gateway 的 ${family} 请求现在都会失败（Claude 不受影响）。`}`,
+            priority: 'high', tags: ['rotating_light'] }
         : { title: `${name} key 恢复正常`, message: `${name} key 又可以用了。${reason ? `\n${reason}` : ''}`, priority: 'default', tags: ['white_check_mark'] });
       return;
     }
     const total = backends(env, Date.now()).length;
-    const row = await db.prepare(`SELECT COUNT(*) AS n FROM alert_state WHERE name LIKE 'key:%' AND name NOT IN (?1, ?2) AND value = 'down'`)
-      .bind(`key:${OPENAI_SLOT}`, `key:${GEMINI_SLOT}`).first<{ n: number }>();
+    // Claude keys only: GPT (key:100-199) and Gemini (key:200) are counted separately.
+    const row = await db.prepare(`SELECT COUNT(*) AS n FROM alert_state WHERE name LIKE 'key:%' AND name NOT LIKE 'key:1__' AND name != ?1 AND value = 'down'`)
+      .bind(`key:${GEMINI_SLOT}`).first<{ n: number }>();
     const usable = Math.max(0, total - (row?.n ?? 0));
     if (down) {
       await notify(env, {

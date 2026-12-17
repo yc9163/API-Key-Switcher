@@ -191,7 +191,7 @@ export function plausibleOpenAI(t: OpenAITable | null): t is OpenAITable {
  * OpenAI key is configured. */
 export async function maybeUpdateOpenAIPrices(env: Env, now: number): Promise<void> {
   const db = env.USAGE_DB;
-  if (!db || !env.OPENAI_API_KEY?.trim() || now < nextPriceCheck) return;
+  if (!db || !(env.OPENAI_API_KEY?.trim() || env.OPENAI_API_KEY_2?.trim()) || now < nextPriceCheck) return;
   nextPriceCheck = now + PRICE_RELOAD_MS;
   try {
     const row = await db.prepare(`SELECT value FROM settings WHERE name = 'openai_prices'`).first<{ value: string }>();

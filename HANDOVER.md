@@ -15,7 +15,7 @@ knowing next time (a new key, a changed renewal day, a decision, a new idea) bel
 | The running gateway | Cloudflare Worker `claude-multi-key-gateway` (workers.dev subdomain `yunkangchen2017`); `npx wrangler login` to manage it | Redeploy from this repo |
 | Usage history | Cloudflare D1 database `claude-usage`. Nothing is ever deleted from it | — |
 | Anthropic keys | Cloudflare secrets `ANTHROPIC_KEY_1` … `_6` | Create a new key in that Console organization and `npx wrangler secret put ANTHROPIC_KEY_N` |
-| GPT (OpenAI) key | Cloudflare secret `OPENAI_API_KEY` | Create a new key at platform.openai.com and `npx wrangler secret put OPENAI_API_KEY` |
+| GPT (OpenAI) keys | Cloudflare secrets `OPENAI_API_KEY` (GPT 1) and `OPENAI_API_KEY_2` (GPT 2) | Create a new key at platform.openai.com and `npx wrangler secret put OPENAI_API_KEY` |
 | Gemini key | Cloudflare secret `GEMINI_API_KEY` | Create a new key in Google AI Studio and `npx wrangler secret put GEMINI_API_KEY` |
 | Gateway keys | Cloudflare secrets `GATEWAY_KEY` (`main`) and `GATEWAY_KEY_<NAME>`; the values also sit wherever each one is used (the apps, `gateway-keys\` on a PC) | Put a new value under the same name; the old value stops working |
 | Phone-alert topic | Cloudflare secret `NTFY_TOPIC`, plus `NTFY_TOPIC.txt` on the first PC | Put a new `NTFY_TOPIC` and subscribe the phone to it |
@@ -59,11 +59,17 @@ Key 3 ran out of credit on 2026-12-16 (a Kaggle job) and renews on the 23rd; its
 Requests go to the key whose credit expires soonest, so the order rotates through the month. On 2026-11-11 it was
 3, 4, 6, 5, 1, 2. `gateway-status.ps1` or the dashboard shows the live order.
 
-### GPT (OpenAI) key
+### GPT (OpenAI) keys
 
-Added to the code on 2026-11-19: one OpenAI key, served separately in OpenAI's format at `/openai/v1` (README, "GPT
-(OpenAI) key"). $200 of credit a month ($100 until 2026-12-16), renewing on the 17th (UTC); auto-recharge is off. The owner added the
-`OPENAI_API_KEY` secret on 2026-11-19.
+Served separately in OpenAI's format at `/openai/v1` (README, "GPT (OpenAI) key"), soonest-expiring credit first with
+failover between the two, like the Claude keys:
+
+| Key | Slot | Credit | Renews (UTC) | Organization (first 8) | Added |
+|---|---|---|---|---|---|
+| GPT 1 (`OPENAI_API_KEY`) | 100 | $200 a month ($100 until 2026-12-16) | 17th | `user-jno` | 2026-11-19 |
+| GPT 2 (`OPENAI_API_KEY_2`) | 101 | $200 a month (US$174 was left of the cycle starting 2026-12-13; the $26 used before is a manual adjustment) | 13th | `user-bmv` | 2026-12-17 |
+
+Auto-recharge is off on both.
 
 ### Gemini key
 
@@ -85,9 +91,9 @@ billed Gemini requests at $0. If there was credit from before, it goes in `GEMIN
 | `jobpilot`, `myapp`, `fuel`, `ai_human_kiosk` | `GATEWAY_KEY_<NAME>` | The owner's apps, added outside these notes |
 | `tft` | `GATEWAY_KEY_TFT` | An agent of the owner's (created 2026-12-17; `gateway-keys\tft.txt` on the first PC; usage guide: [USING-THE-GATEWAY.md](USING-THE-GATEWAY.md)) |
 
-All 19 secrets (2026-12-17): `ANTHROPIC_KEY_1`–`6`, `GATEWAY_KEY`, `GATEWAY_KEY_AI_HUMAN_KIOSK`, `GATEWAY_KEY_FUEL`,
+All 20 secrets (2026-12-17): `ANTHROPIC_KEY_1`–`6`, `GATEWAY_KEY`, `GATEWAY_KEY_AI_HUMAN_KIOSK`, `GATEWAY_KEY_FUEL`,
 `GATEWAY_KEY_JOBPILOT`, `GATEWAY_KEY_KAGGLE`, `GATEWAY_KEY_LOCAL`, `GATEWAY_KEY_MYAPP`, `GATEWAY_KEY_PHONE`, `GATEWAY_KEY_TFT`,
-`GATEWAY_KEY_TRAVELSCAPE`, `NTFY_TOPIC`, `OPENAI_API_KEY`, `GEMINI_API_KEY`.
+`GATEWAY_KEY_TRAVELSCAPE`, `NTFY_TOPIC`, `OPENAI_API_KEY`, `OPENAI_API_KEY_2`, `GEMINI_API_KEY`.
 `DASHBOARD_KEY` is deliberately absent (public dashboard).
 
 ### Settings
@@ -134,8 +140,8 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 | Rotate `main` | `npx wrangler secret put GATEWAY_KEY`, then update the apps that use it |
 | Gemini requests get `429 RESOURCE_EXHAUSTED` "Gateway stopped Gemini requests" | The estimated balance is used up. It resumes when the next monthly grant arrives. If Google's billing page shows more credit than the dashboard (say, credit from before 2026-12-17), add it as `GEMINI_EXTRA_CREDITS` and deploy; anything past Google's credit is charged to the card |
 | Gemini's grant amount or day changes, or its key changes | `GEMINI_MONTHLY_CREDIT_USD` / `GEMINI_CREDIT_SINCE` in `wrangler.jsonc` and deploy; `npx wrangler secret put GEMINI_API_KEY`. [ADD-KEYS.md](ADD-KEYS.md), part 4 |
-| The GPT key runs out of credit | GPT requests fail with OpenAI's `429 credit_balance_exhausted` until its renewal (there is no stand-in); the dashboard and phone say so. Claude is not affected |
-| Replace the GPT key, or its credit or renewal day changes | `npx wrangler secret put OPENAI_API_KEY`; amount and day: `OPENAI_MONTHLY_CREDIT_USD` and `OPENAI_CREDIT_EXPIRY_DAY` in `wrangler.jsonc`, deploy, push. [ADD-KEYS.md](ADD-KEYS.md), part 3 |
+| A GPT key runs out of credit | GPT requests move to the other GPT key; only when both are out do they fail (OpenAI's `429 credit_balance_exhausted`). Grey "Used up" on the dashboard, alert only if it ran out with under 90% spent through the gateway. Claude is not affected |
+| Replace a GPT key, or its credit or renewal day changes | `npx wrangler secret put OPENAI_API_KEY` (or `_2`); amount and day: `OPENAI_MONTHLY_CREDIT_USD(_2)` and `OPENAI_CREDIT_EXPIRY_DAY(_2)` in `wrangler.jsonc`, deploy, push. [ADD-KEYS.md](ADD-KEYS.md), part 3 |
 | Alerts on a new phone | Install ntfy and subscribe to the topic on server `ntfy.sh`. The topic name is shown in the ntfy app of a phone that's already subscribed (or in `NTFY_TOPIC.txt` on the first PC); if none has it, make a new random one, `npx wrangler secret put NTFY_TOPIC`, and subscribe every phone to it |
 | Make the dashboard private | `npx wrangler secret put DASHBOARD_KEY` (README, "Online dashboard") |
 | A deploy broke something | `npx wrangler deployments list` shows recent deployments (a `secret put` also creates one); `npx wrangler rollback <version-id>` returns to the one before the bad deploy. Migrations are additive, so older code still works. Then fix, deploy, push |
@@ -241,6 +247,7 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - **2026-11-11:** code published to GitHub, with the local mock, tests, DEVELOPMENT.md and this handover.
 - **2026-11-19:** GPT (OpenAI) key support: `/openai/v1` entry point, OpenAI prices read daily, GPT on the dashboard
   and in alerts (deployed that day; GPT credit settings deployed 2026-11-25).
+- **2026-12-17:** GPT key 2 added (failover between GPT keys; stored responses go to the key that made them).
 - **2026-12-17:** Gemini key support (`/gemini`, stop at a $0 balance of $100 monthly grants that last a year); tested live with the real
   key (native and OpenAI-compatible). Key 1 replaced again. Key 3's spend lost on 2026-12-16 booked as a
   $178.07 `(manual adjustment)` (Key 3 shows $200 of $200). Live spending cap ($250) copied into `wrangler.jsonc`.

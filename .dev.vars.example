@@ -4,7 +4,7 @@
 # With the fake Anthropic API running (`npm run mock`, see DEVELOPMENT.md) these fake keys exercise every path
 # without real credentials or credit:
 #   sk-good-*   works        sk-broke   out of credit (until toggled)        sk-revoked   401
-#   sk-openai-good   the GPT key (out of credit while the mock's gptBroke is on)
+#   sk-openai-good   GPT key 1 (out of credit while the mock's gptBroke is on); sk-openai-two   GPT key 2 (gpt2Broke)
 #   gem-good   the Gemini key (402 while the mock's geminiBroke is on; a tiny $0.05 credit to try the stop)
 GATEWAY_KEY=local-dev-gateway-key
 GATEWAY_KEY_PHONE=local-dev-phone-key
@@ -15,6 +15,9 @@ ANTHROPIC_KEY_3=sk-revoked
 OPENAI_API_KEY=sk-openai-good
 OPENAI_CREDIT_EXPIRY_DAY=15
 OPENAI_MONTHLY_CREDIT_USD=50
+OPENAI_API_KEY_2=sk-openai-two
+OPENAI_CREDIT_EXPIRY_DAY_2=13
+OPENAI_MONTHLY_CREDIT_USD_2=200
 GEMINI_API_KEY=gem-good
 GEMINI_MONTHLY_CREDIT_USD=0.05
 UPSTREAM_ORIGIN=http://127.0.0.1:8798

@@ -105,7 +105,7 @@ All six slots are in use. To replace one (revoked or leaked key, another account
 
 ## GPT (OpenAI) key
 
-One OpenAI API key can sit beside the Claude keys, with its own entry point in OpenAI's format at `https://<worker>/openai/v1`. Use the official OpenAI SDK with that base URL and a gateway key as the API key:
+Up to two OpenAI API keys (two organizations' credit) can sit beside the Claude keys, with their own entry point in OpenAI's format at `https://<worker>/openai/v1`. Use the official OpenAI SDK with that base URL and a gateway key as the API key:
 
 ```python
 from openai import OpenAI
@@ -113,14 +113,15 @@ client = OpenAI(api_key="<gateway key>", base_url="https://claude-multi-key-gate
 reply = client.responses.create(model="gpt-6.1-sol", input="Hello")
 ```
 
-- **Set up:** `npx wrangler secret put OPENAI_API_KEY`, then set `OPENAI_CREDIT_EXPIRY_DAY` (day of the month its monthly credit expires, UTC) and `OPENAI_MONTHLY_CREDIT_USD` in `wrangler.jsonc` and deploy. Leave auto-recharge off in OpenAI's billing settings, or requests are charged to the card once the credit runs out. The steps in Chinese are in [ADD-KEYS.md](ADD-KEYS.md), part 3.
-- **Separate from Claude:** GPT requests only use the GPT key, and Claude requests never go to it; nothing about `/v1/messages` changes. While the GPT key is out of credit, GPT requests fail with OpenAI's own `429 credit_balance_exhausted`.
+- **Set up:** `npx wrangler secret put OPENAI_API_KEY` (GPT 1) and optionally `OPENAI_API_KEY_2` (GPT 2), then set each key's `OPENAI_CREDIT_EXPIRY_DAY` / `OPENAI_CREDIT_EXPIRY_DAY_2` (day of the month its monthly credit expires, UTC) and `OPENAI_MONTHLY_CREDIT_USD` / `OPENAI_MONTHLY_CREDIT_USD_2` in `wrangler.jsonc` and deploy. Leave auto-recharge off in OpenAI's billing settings, or requests are charged to the card once the credit runs out. The steps in Chinese are in [ADD-KEYS.md](ADD-KEYS.md), part 3.
+- **Separate from Claude:** GPT requests only use the GPT keys, and Claude requests never go to them; nothing about `/v1/messages` changes.
+- **Two GPT keys work like the Claude keys:** the key whose credit expires soonest is used first, and a request moves to the other key when one is out of credit, rate limited, rejected or failing. A stored response belongs to the organization that created it, so a request that continues one (`previous_response_id`, `conversation`) or fetches one (`GET /responses/{id}`) goes to whichever key has it (the other answers "not found", which isn't billed). Only when every GPT key is out of credit do GPT requests fail, with OpenAI's own `429 credit_balance_exhausted`.
 - **Supported:** `POST /openai/v1/chat/completions`, `POST /openai/v1/responses` (both with streaming), `POST /openai/v1/responses/input_tokens`, `GET /openai/v1/responses/{id}`, `POST /openai/v1/embeddings`, `GET /openai/v1/models`. Images, audio, files, batches and realtime are not passed through (404).
 - **Tracking:** recorded like Claude requests (as key "GPT"), counted toward the global and any per-key spending cap, with phone alerts when the key stops working or comes back. Prices come from OpenAI's pricing page with a built-in fallback. The estimate accounts for cached input, 30-minute and 12-hour cache writes, long prompts, processing tiers, and 2-hour and 8-hour background completion windows. Data-residency uplifts are excluded.
 - **Background responses:** the dashboard shows requests awaiting usage under **Last 24 hours**. A response is settled once when a gateway retrieval or the background checker sees final usage. The checker runs on gateway traffic and dashboard refreshes, and the cost is attributed to the key and app that started the request. If final usage or pricing cannot be retrieved, the dashboard reports the cost as unavailable.
 - **Streaming Chat Completions** report usage only when asked, so the gateway adds `stream_options: {"include_usage": true}` when the caller didn't set `stream_options`: the stream then ends with one extra chunk that has empty `choices` and the usage (the official SDKs handle it).
 - **Key check:** every `KEY_CHECK_INTERVAL_MINUTES`, a one-token embedding request to `OPENAI_CHECK_MODEL` (about $0.00000002) shows on the dashboard whether the key works and has credit.
-- Responses carry `x-gateway-backend: gpt`.
+- Responses carry `x-gateway-backend: gpt-1` or `gpt-2`.
 
 ## Gemini key
 

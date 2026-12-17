@@ -1,7 +1,7 @@
 /** Reconcile OpenAI background usage without persisting request or response content. */
 import { estimateOpenAICost } from './openai-pricing';
-import { DAY_MS, OPENAI_SLOT, openaiBackend, openaiOrigin, type Env } from './shared';
-import { saveUsage, type Outcome } from './store';
+import { DAY_MS, OPENAI_SLOT, openaiBackends, openaiOrigin, type Env } from './shared';
+import { readHealth, saveUsage, type Outcome } from './store';
 import { openaiUsage } from './usage';
 
 const POLL_INTERVAL_MS = 30_000;
@@ -74,7 +74,8 @@ async function markUnavailable(env: Env, id: string): Promise<void> {
     .bind(id).run();
 }
 
-export async function settleOpenAIBackground(env: Env, pending: PendingResponse, response: OpenAIResponse | null): Promise<void> {
+export async function settleOpenAIBackground(env: Env, pending: PendingResponse, response: OpenAIResponse | null,
+  slot = OPENAI_SLOT): Promise<void> {
   if (!response || response.id !== pending.id || typeof response.status !== 'string' || !TERMINAL.has(response.status)) return;
   try {
     if (!response.usage || typeof response.usage !== 'object') {
@@ -86,7 +87,7 @@ export async function settleOpenAIBackground(env: Env, pending: PendingResponse,
     const base = estimateOpenAICost(usage);
     const discount = pending.completion_window === '2h' ? 0.7 : pending.completion_window === '8h' ? 0.6 : 1;
     await saveUsage(env, Date.parse(pending.ts), {
-      slot: OPENAI_SLOT, organizationId: pending.organization_id, status: 200, errorType: null, completed: true,
+      slot, organizationId: pending.organization_id, status: 200, errorType: null, completed: true,
       stream: !!pending.stream, failovers: 0, requestId: pending.request_id, app: pending.app, client: pending.client,
       usage, cost: base === null ? null : Math.round(base * discount * 1e6) / 1e6,
     }, pending.id);
@@ -98,25 +99,32 @@ export async function settleOpenAIBackground(env: Env, pending: PendingResponse,
 /** Claim a few due jobs in D1 so concurrent Workers don't all retrieve the same response. */
 export async function maybeReconcileOpenAI(env: Env, now: number): Promise<void> {
   const db = env.USAGE_DB;
-  const backend = openaiBackend(env, now);
-  if (!db || !backend || now < nextPollAt) return;
+  const keys = openaiBackends(env, now);
+  if (!db || !keys.length || now < nextPollAt) return;
   nextPollAt = now + POLL_INTERVAL_MS;
   try {
     const { results } = await db.prepare(`UPDATE openai_background SET next_check_at = ?1
         WHERE id IN (SELECT id FROM openai_background WHERE state = 'pending' AND next_check_at <= ?2
         ORDER BY next_check_at LIMIT 4) RETURNING *`).bind(now + RETRY_INTERVAL_MS, now).all<PendingResponse>();
+    // A response belongs to the organization (key) that created it: try that key first, then the others.
+    const orgOf = new Map([...(await readHealth(env)).values()].map((h) => [h.slot, h.organization_id]));
     await Promise.all(results.map(async (pending) => {
+      const tries = [...keys].sort((a, b) => Number(orgOf.get(b.slot) === pending.organization_id) - Number(orgOf.get(a.slot) === pending.organization_id));
       try {
-        const response = await fetch(`${openaiOrigin(env)}/v1/responses/${encodeURIComponent(pending.id)}`, {
-          headers: { authorization: `Bearer ${backend.key}` }, redirect: 'manual', signal: AbortSignal.timeout(8_000),
-        });
-        if (response.ok) {
-          const data = readOpenAIResponse(await response.text());
-          await settleOpenAIBackground(env, pending, data);
-        } else {
+        let gone = true;
+        for (const key of tries) {
+          const response = await fetch(`${openaiOrigin(env)}/v1/responses/${encodeURIComponent(pending.id)}`, {
+            headers: { authorization: `Bearer ${key.key}` }, redirect: 'manual', signal: AbortSignal.timeout(8_000),
+          });
+          if (response.ok) {
+            await settleOpenAIBackground(env, pending, readOpenAIResponse(await response.text()), key.slot);
+            gone = false;
+            break;
+          }
           await response.body?.cancel();
-          if ([404, 410].includes(response.status) && now - Date.parse(pending.ts) >= DAY_MS) await markUnavailable(env, pending.id);
+          if (![404, 410].includes(response.status)) gone = false;
         }
+        if (gone && now - Date.parse(pending.ts) >= DAY_MS) await markUnavailable(env, pending.id);
       } catch {
         // A retry becomes eligible after the claim expires.
       }

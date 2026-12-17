@@ -51,7 +51,8 @@ reply = client.responses.create(model="gpt-6.1-sol", input="Hello")
 ```
 
 Supported: chat completions, responses (streaming and background), `responses/input_tokens`, `responses/{id}`,
-embeddings, models. Not passed through: images, audio, files, batches, realtime.
+embeddings, models. There are two GPT keys behind the gateway: it switches between them by itself, and continuing a
+stored response (`previous_response_id`) reaches the key that created it, so you don't need to do anything special. Not passed through: images, audio, files, batches, realtime.
 
 ## Gemini (Google's formats)
 

@@ -1,11 +1,12 @@
-/** OpenAI passthrough for one OpenAI key (OPENAI_API_KEY): OpenAI's own request format at /openai/v1/..., with the
- * gateway's keys and spending cap, usage recorded like Claude's (slot OPENAI_SLOT) and the same dashboard and alerts.
+/** OpenAI passthrough for the OpenAI keys (OPENAI_API_KEY, OPENAI_API_KEY_2): OpenAI's own request format at
+ * /openai/v1/..., with the gateway's keys and spending cap, failover between the OpenAI keys (soonest-expiring credit
+ * first), usage recorded like Claude's (slots 100 and 101) and the same dashboard and alerts.
  * It is a separate entry point, not a fallback: Claude requests never go to it. Never logs prompts, keys or replies. */
 import { downAlert, keyAlert } from './alerts';
 import { pendingOpenAIResponse, readOpenAIResponse, settleOpenAIBackground, trackOpenAIBackground } from './openai-background';
 import { estimateOpenAICost } from './openai-pricing';
 import {
-  classify, creditBackAt, errorDetails, keyLabel, keyState, openaiBackend, openaiOrigin, setOutOfCredit,
+  classify, cooldownUntil, creditBackAt, errorDetails, keyLabel, keyOrder, keyState, openaiBackends, openaiOrigin, setOutOfCredit,
   type Backend, type Env,
 } from './shared';
 import { checkSpendLimit, saveHealth, saveUsage, type HealthResult } from './store';
@@ -65,6 +66,29 @@ export function reasonFor(h: HealthResult, b: Backend): string {
   }
 }
 
+// Statuses where another OpenAI key (another organization) may succeed: bad key, billing, no permission, out of
+// credit or rate limited, and server errors.
+const ACCOUNT_STATUSES = new Set([401, 402, 403, 429, 500, 502, 503, 504]);
+
+/** Marks a key that failed for account reasons: rate limits and bad keys sit out a while in this instance; running
+ * out of credit or a billing problem shows on the dashboard and, when unexpected, on the phone. */
+function noteFailure(env: Env, ctx: ExecutionContext, b: Backend, upstream: Response, errorText: string, now: number): void {
+  const state = classify(upstream.status, errorText);
+  if (state === 'rate_limited') {
+    const seconds = Number(upstream.headers.get('retry-after'));
+    cooldownUntil.set(b.slot, Date.now() + (Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, 600_000) : 60_000));
+  } else if (state === 'invalid_key') {
+    cooldownUntil.set(b.slot, Date.now() + 30 * 60_000);
+  }
+  if (state === 'out_of_credit' || state === 'invalid_key' || state === 'billing') {
+    const h = { slot: b.slot, state, httpStatus: upstream.status, message: errorDetails(errorText).message,
+      organizationId: upstream.headers.get('openai-organization') };
+    if (state === 'out_of_credit') ctx.waitUntil(setOutOfCredit(env, b.slot, creditBackAt(b, now)));
+    ctx.waitUntil(saveHealth(env, h));
+    ctx.waitUntil(downAlert(env, b, state, reasonFor(h, b), now));
+  }
+}
+
 /** Serves /openai/v1/... for a caller that already passed the gateway-key check. */
 export async function handleOpenAI(request: Request, env: Env, ctx: ExecutionContext, url: URL, client: string, now: number): Promise<Response> {
   const path = url.pathname.slice('/openai'.length);
@@ -72,8 +96,8 @@ export async function handleOpenAI(request: Request, env: Env, ctx: ExecutionCon
     ?? ROUTES.find((r) => r.path.test(path));
   if (!route) return openaiError(404, `Unsupported path. Supported: ${SUPPORTED}.`, 'not_found');
   if (request.method !== route.method) return openaiError(405, 'Method not allowed.', 'method_not_allowed');
-  const b = openaiBackend(env, now);
-  if (!b) return openaiError(503, 'No OpenAI key is configured on the gateway (OPENAI_API_KEY).', 'not_configured');
+  const keys = openaiBackends(env, now);
+  if (!keys.length) return openaiError(503, 'No OpenAI key is configured on the gateway (OPENAI_API_KEY).', 'not_configured');
   const limit = route.metered ? await checkSpendLimit(env, ctx, now, client) : null;
   if (limit) return openaiError(limit.status, limit.message, limit.code, { 'retry-after': limit.status === 429 ? '900' : '30' });
   let body: ArrayBuffer | null = null;
@@ -82,32 +106,46 @@ export async function handleOpenAI(request: Request, env: Env, ctx: ExecutionCon
     if (body.byteLength > MAX_BODY_BYTES) return openaiError(413, 'Request exceeds gateway 32 MB limit.', 'request_too_large');
     if (path === '/v1/chat/completions') body = withStreamUsage(body);
   }
-  const headers = new Headers({ authorization: `Bearer ${b.key}` });
-  if (body) headers.set('content-type', request.headers.get('content-type') || 'application/json');
   const accept = request.headers.get('accept');
-  if (accept) headers.set('accept', accept);
   const fallbackModel = route.metered ? requestModel(body) : null;
   const app = request.headers.get('x-gateway-app')?.trim().slice(0, 64) || null;
+  // A stored response belongs to the organization (key) that created it: fetching it, or continuing from it, works
+  // only with that key. Other keys answer "not found", which isn't billed, so such requests move on to the next key.
+  const pinned = request.method === 'GET' ? /^\/v1\/responses\/[^/]+$/.test(path)
+    : path.startsWith('/v1/responses') && !!body && /"(previous_response_id|conversation)"\s*:\s*"/.test(new TextDecoder().decode(body));
 
-  let upstream: Response;
-  try {
-    upstream = await fetch(openaiOrigin(env) + path + url.search, { method: request.method, headers, body, redirect: 'manual' });
-  } catch {
-    // The request may have reached OpenAI: don't repeat it (it could be charged twice).
-    return openaiError(502, 'Upstream connection failed; request was not automatically retried.', 'upstream_unreachable');
-  }
+  // Soonest-expiring credit first, like the Claude keys; keys out of credit or cooling down go last.
+  const order = keyOrder(keys, now);
+  let b = order[0];
+  let upstream!: Response;
   let errorText: string | null = null;
-  if (!upstream.ok) errorText = await upstream.text();
+  let failovers = 0;
+  for (let i = 0; i < order.length; i++) {
+    b = order[i];
+    failovers = i;
+    const headers = new Headers({ authorization: `Bearer ${b.key}` });
+    if (body) headers.set('content-type', request.headers.get('content-type') || 'application/json');
+    if (accept) headers.set('accept', accept);
+    try {
+      upstream = await fetch(openaiOrigin(env) + path + url.search, { method: request.method, headers, body: body?.slice(0) ?? null, redirect: 'manual' });
+    } catch {
+      // The request may have reached OpenAI: don't repeat it (it could be charged twice).
+      return openaiError(502, 'Upstream connection failed; request was not automatically retried.', 'upstream_unreachable');
+    }
+    errorText = upstream.ok ? null : await upstream.text();
+    if (errorText === null || i + 1 === order.length) break;
+    const notHere = pinned && (upstream.status === 404 || /not.?found/i.test(errorDetails(errorText).message ?? ''));
+    const accountProblem = ACCOUNT_STATUSES.has(upstream.status);
+    if (!notHere && !accountProblem) break; // the request's own fault: another key would fail the same way
+    if (accountProblem) noteFailure(env, ctx, b, upstream, errorText, now);
+  }
   const organizationId = upstream.headers.get('openai-organization');
   if (errorText !== null) {
-    const state = classify(upstream.status, errorText);
-    if (state === 'out_of_credit' || state === 'invalid_key' || state === 'billing') {
-      const h = { slot: b.slot, state, httpStatus: upstream.status, message: errorDetails(errorText).message, organizationId };
-      if (state === 'out_of_credit') ctx.waitUntil(setOutOfCredit(env, b.slot, creditBackAt(b, now)));
-      ctx.waitUntil(saveHealth(env, h));
-      ctx.waitUntil(downAlert(env, b, state, reasonFor(h, b), now));
-    }
-  } else if (route.metered && keyState.outOfCredit.has(b.slot)) {
+    noteFailure(env, ctx, b, upstream, errorText, now);
+  } else {
+    cooldownUntil.delete(b.slot);
+  }
+  if (errorText === null && route.metered && keyState.outOfCredit.has(b.slot)) {
     // Only a billed request proves the credit is back: free ones (model lists, token counts) work without it.
     ctx.waitUntil(setOutOfCredit(env, b.slot, null));
     ctx.waitUntil(saveHealth(env, { slot: b.slot, state: 'ok', httpStatus: upstream.status, message: null, organizationId }));
@@ -120,7 +158,7 @@ export async function handleOpenAI(request: Request, env: Env, ctx: ExecutionCon
     if (value) outHeaders.set(name, value);
   }
   outHeaders.set('cache-control', 'no-store');
-  outHeaders.set('x-gateway-backend', keyLabel(b.slot).toLowerCase());
+  outHeaders.set('x-gateway-backend', keyLabel(b.slot).toLowerCase().replace(' ', '-')); // gpt-1, gpt-2
   let responseBody: BodyInit | null = errorText ?? upstream.body;
   const contentType = upstream.headers.get('content-type') ?? '';
   const retrieve = request.method === 'GET' ? /^\/v1\/responses\/(resp_[\w-]+)$/.exec(path) : null;
@@ -128,13 +166,13 @@ export async function handleOpenAI(request: Request, env: Env, ctx: ExecutionCon
     const pending = await pendingOpenAIResponse(env, retrieve[1]);
     if (pending) {
       responseBody = await upstream.text();
-      ctx.waitUntil(settleOpenAIBackground(env, pending, readOpenAIResponse(responseBody)));
+      ctx.waitUntil(settleOpenAIBackground(env, pending, readOpenAIResponse(responseBody), b.slot));
     }
   }
   if (route.metered) {
     const outcome = {
       slot: b.slot, organizationId, status: upstream.status, errorType: errorText === null ? null : errorDetails(errorText).type,
-      failovers: 0, requestId: upstream.headers.get('x-request-id'), app, client,
+      failovers, requestId: upstream.headers.get('x-request-id'), app, client,
     };
     const isStream = contentType.includes('text/event-stream');
     const window = path === '/v1/responses' && errorText === null ? openaiBackgroundWindow(body) : null;

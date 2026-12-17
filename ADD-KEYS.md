@@ -218,6 +218,8 @@ npx wrangler secret put OPENAI_API_KEY
 
 粘贴 OpenAI 的 key。更换 key 也是这条命令，旧的立刻失效。
 
+**第二个 GPT key**（另一个 OpenAI 组织的额度）用 `npx wrangler secret put OPENAI_API_KEY_2`，额度和续期日填 `OPENAI_MONTHLY_CREDIT_USD_2`、`OPENAI_CREDIT_EXPIRY_DAY_2`。两个 key 像 Claude 一样：先用最快续期的那个，用完或出错自动切到另一个；接着之前某次回复继续聊（`previous_response_id`）时，会自动找到创建那次回复的 key。
+
 然后打开 `wrangler.jsonc`，填上额度金额和续期日（都要带引号）：
 
 ```jsonc

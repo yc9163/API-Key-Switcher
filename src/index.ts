@@ -20,7 +20,7 @@ import { maybeUpdateOpenAIPrices } from './openai-pricing';
 import { maybeUpdatePrices } from './pricing';
 import {
   backends, canReadGatewayUsage, classify, cooldownUntil, creditBackAt, error, errorDetails, gatewayKeys, json, keyLabel, keyOrder, keyState,
-  geminiBackend, loadOutOfCredit, openaiBackend, openaiOrigin, OUT_OF_CREDIT, providedGatewayKey, sameSecret, setOutOfCredit, upstreamOrigin,
+  geminiBackend, loadOutOfCredit, openaiBackends, openaiOrigin, OUT_OF_CREDIT, providedGatewayKey, sameSecret, setOutOfCredit, upstreamOrigin,
   type Backend, type Env,
 } from './shared';
 import { checkSpendLimit, readHealth, saveHealth, saveUsage, usageRows } from './store';
@@ -54,11 +54,12 @@ function cooldownFor(status: number, retryAfter: string | null): number {
 }
 
 /** Priority order plus a free model list per key to confirm it works and learn its organization. The GPT and Gemini
- * keys, if any, come last with no priority: they only serve /openai and /gemini requests. */
+ * keys, if any, come last with no Claude priority: they only serve /openai and /gemini requests. */
 async function status(env: Env, keys: Backend[], now: number, extra: Record<string, unknown>): Promise<Response> {
   const order = keyOrder(keys, now).map((b) => b.slot);
   const health = await readHealth(env);
-  const standalone = [openaiBackend(env, now), geminiBackend(env, now)].filter((b): b is Backend => b !== null);
+  const gemini = geminiBackend(env, now);
+  const standalone = [...openaiBackends(env, now), ...(gemini ? [gemini] : [])];
   const rows = await Promise.all([...keys, ...standalone].map(async (b) => {
     let keyStatus: number | string;
     let organizationId: string | null = null;
