@@ -2,14 +2,15 @@
 
 Cloudflare Worker (`claude-multi-key-gateway`) that pools six Anthropic Console API keys (one per Claude Max account,
 each with monthly API credit) behind gateway keys, spends the soonest-expiring credit first, fails over between keys,
-records usage in D1 and serves a public dashboard at `/`. One OpenAI key is served separately in OpenAI's format at
+records usage in D1 and serves a public dashboard at `/`. Two OpenAI keys with failover are served separately in OpenAI's format at
 `/openai/v1`, and one Gemini key in Google's formats at `/gemini` (stopped when its carry-over credit balance hits $0); neither is a
 fallback for Claude. Live: https://claude-multi-key-gateway.yunkangchen2017.workers.dev
 
 Start with [HANDOVER.md](HANDOVER.md): where everything lives, the current production state, the runbook, past decisions
 and open items. Read [DEVELOPMENT.md](DEVELOPMENT.md) before changing code (layout, local mock, tests, deploy order,
-gotchas) and [README.md](README.md) for behaviour and configuration. [USING-THE-GATEWAY.md](USING-THE-GATEWAY.md) is the one-page guide for apps and agents that call the gateway. [ADD-KEYS.md](ADD-KEYS.md) is the owner's guide
-(in Chinese) to adding keys. The owner is new to Node and Wrangler: give exact copy-paste commands, including the `cd`.
+gotchas) and [README.md](README.md) for behaviour and configuration. The Chinese guides cover
+[Cloudflare invitations and key management](ADD-KEYS.md), [Python and client setup](USING-THE-GATEWAY.md),
+[Node.js](README.md#node) and [PowerShell and curl](HTTP-EXAMPLES.md). The owner is new to Node and Wrangler: give exact copy-paste commands, including the `cd`.
 
 ## Commands
 

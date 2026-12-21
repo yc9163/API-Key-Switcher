@@ -15,19 +15,18 @@ knowing next time (a new key, a changed renewal day, a decision, a new idea) bel
 | The running gateway | Cloudflare Worker `claude-multi-key-gateway` (workers.dev subdomain `yunkangchen2017`); `npx wrangler login` to manage it | Redeploy from this repo |
 | Usage history | Cloudflare D1 database `claude-usage`. Nothing is ever deleted from it | — |
 | Anthropic keys | Cloudflare secrets `ANTHROPIC_KEY_1` … `_6` | Create a new key in that Console organization and `npx wrangler secret put ANTHROPIC_KEY_N` |
-| GPT (OpenAI) keys | Cloudflare secrets `OPENAI_API_KEY` (GPT 1) and `OPENAI_API_KEY_2` (GPT 2) | Create a new key at platform.openai.com and `npx wrangler secret put OPENAI_API_KEY` |
+| GPT (OpenAI) keys | Cloudflare secrets `OPENAI_API_KEY` (GPT 1) and `OPENAI_API_KEY_2` (GPT 2) | Create a new key at platform.openai.com and update the matching Secret (`OPENAI_API_KEY` or `OPENAI_API_KEY_2`) |
 | Gemini key | Cloudflare secret `GEMINI_API_KEY` | Create a new key in Google AI Studio and `npx wrangler secret put GEMINI_API_KEY` |
 | Gateway keys | Cloudflare secrets `GATEWAY_KEY` (`main`) and `GATEWAY_KEY_<NAME>`; the values also sit wherever each one is used (the apps, `gateway-keys\` on a PC) | Put a new value under the same name; the old value stops working |
 | Phone-alert topic | Cloudflare secret `NTFY_TOPIC`, plus `NTFY_TOPIC.txt` on the first PC | Put a new `NTFY_TOPIC` and subscribe the phone to it |
 | `usage\` CSVs and `report.html` | On each Windows PC that runs `sync-usage.ps1`; copies of D1 | The first sync on a new PC downloads everything again |
 | Automatic usage sync | A scheduled task on each Windows PC (`install-auto-sync.ps1`) | Install it again |
 
-None of these values are needed to edit, test or deploy the gateway: that takes only the Cloudflare login (and GitHub to
-push). A lost value is simply replaced, for example with a new gateway key. Cloudflare never shows a secret again, so
-keeping the ones in use in a password manager just saves replacing them.
+## Access for a new teammate
 
-Only the owner's accounts have access. To add a second maintainer, invite them to the Cloudflare account (Manage
-Account → Members) and as a collaborator on the GitHub repository.
+- **API caller.** Share a unique gateway key privately and link the [SDK guide](USING-THE-GATEWAY.md) or [HTTP examples](HTTP-EXAMPLES.md). No account membership is needed. The dashboard exposes usage labels, so keep them anonymous.
+- **Trusted key issuer.** [Invite their own Cloudflare identity](ADD-KEYS.md#access) as Editor on `claude-multi-key-gateway` only. They can change existing secrets and deploy code that has access to the Worker’s bindings. No GitHub write access, separate D1 access or provider credentials are needed to issue keys. Review [offboarding](ADD-KEYS.md#revoke) separately for membership and issued keys.
+- **Code contributor.** Local tests use mock credentials. Grant repository write permission only if the contributor needs to push directly. Never share an owner's login.
 
 ## Current state (2026-12-17)
 
@@ -91,7 +90,7 @@ billed Gemini requests at $0. If there was credit from before, it goes in `GEMIN
 | `jobpilot`, `myapp`, `fuel`, `ai_human_kiosk` | `GATEWAY_KEY_<NAME>` | The owner's apps, added outside these notes |
 | `tft` | `GATEWAY_KEY_TFT` | An agent of the owner's (created 2026-12-17; `gateway-keys\tft.txt` on the first PC; usage guide: [USING-THE-GATEWAY.md](USING-THE-GATEWAY.md)) |
 
-All 20 secrets (2026-12-17): `ANTHROPIC_KEY_1`–`6`, `GATEWAY_KEY`, `GATEWAY_KEY_AI_HUMAN_KIOSK`, `GATEWAY_KEY_FUEL`,
+Secret name snapshot (2026-12-17): `ANTHROPIC_KEY_1`–`6`, `GATEWAY_KEY`, `GATEWAY_KEY_AI_HUMAN_KIOSK`, `GATEWAY_KEY_FUEL`,
 `GATEWAY_KEY_JOBPILOT`, `GATEWAY_KEY_KAGGLE`, `GATEWAY_KEY_LOCAL`, `GATEWAY_KEY_MYAPP`, `GATEWAY_KEY_PHONE`, `GATEWAY_KEY_TFT`,
 `GATEWAY_KEY_TRAVELSCAPE`, `NTFY_TOPIC`, `OPENAI_API_KEY`, `OPENAI_API_KEY_2`, `GEMINI_API_KEY`.
 `DASHBOARD_KEY` is deliberately absent (public dashboard).
@@ -104,25 +103,15 @@ in the Cloudflare dashboard on 2026-12-16) shared by Claude, GPT and Gemini, GPT
 
 ## On a new computer
 
-Accounts needed:
-- Cloudflare: the account that owns the Worker. Keep two-factor sign-in on; it controls everything.
-- GitHub `yc9163`, to push.
-- Only for key work: claude.ai and the Console (platform.claude.com) of the account concerned, or platform.openai.com
-  for the GPT key.
-- Only for alerts: the ntfy app on the phone.
+These steps are for code maintainers. To issue a gateway key on the existing Worker, follow [ADD-KEYS.md](ADD-KEYS.md) instead.
 
 1. Install Node.js 22.18 or newer and Git.
-2. Get the code: `git clone https://github.com/yc9163/API-Key-Switcher.git`, `cd API-Key-Switcher`, `npm install`.
-3. Commit as the GitHub noreply address so no personal email lands in the public history:
-   `git config user.name yc9163` and `git config user.email 164817117+yc9163@users.noreply.github.com`.
-   The first `git push` opens a browser to sign in to GitHub.
-4. `npx wrangler login` (browser), then `npx wrangler whoami` and `npx wrangler secret list`: the list should
-   match the 11 names above.
-5. Check everything works without touching production: `npm run check`, `npm test`, `npx wrangler deploy --dry-run`.
-6. To change code, start the local mock as described in [DEVELOPMENT.md](DEVELOPMENT.md); it needs no real keys and
-   spends no credit.
-7. Optional, Windows only: give the PC its own gateway key and the usage sync (README, "On a new computer"). On macOS or
-   Linux, skip the `.ps1` scripts: the dashboard shows everything they do.
+2. Clone with `git clone https://github.com/yc9163/API-Key-Switcher.git`, then `cd API-Key-Switcher` and `npm ci`.
+3. Use your own GitHub identity and verified noreply address when contributing to this public repository.
+4. For production access, use `npx wrangler login`, then `npx wrangler whoami`. [Check the selected account](ADD-KEYS.md#cli) before `npx wrangler secret list`. The list changes as keys are issued or revoked.
+5. Check the project locally with `npm run check`, `npm test` and `npx wrangler deploy --dry-run`.
+6. Run the local mock as described in [DEVELOPMENT.md](DEVELOPMENT.md). It needs no real keys.
+7. For the optional Windows usage sync, see [reader permissions](README.md#on-a-new-computer) before scheduling it.
 
 Every time: `git pull` before working, `git push` after deploying. `npm run deploy` publishes whatever this computer has.
 That holds for one-line settings changes too: a renewal day or the cap edited on a stale copy would deploy old code.
@@ -133,15 +122,15 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 |---|---|
 | A key runs out of credit | Nothing. The gateway moves to the next key, the dashboard shows a grey "Used up" with a full meter (no banner, no alert), and it returns by itself at renewal. If it ran out while the gateway had spent under 90% of it, it shows red "Used up elsewhere" and the phone gets an alert: the key or organization was used outside the gateway |
 | Phone alert: credit came back on a different day than configured | That key's renewal day changed. `git pull`, edit `CREDIT_EXPIRY_DAY_N` in `wrangler.jsonc`, `npm run deploy`, update the table above, commit, push |
-| Requests get `429 Gateway spending cap reached` | The $100 per 24 hours is used up. It clears as older spending leaves the window. To spend more on purpose, e.g. before a renewal, `git pull`, raise `DAILY_SPEND_CAP_USD`, deploy, push, and lower it again afterwards |
-| Replace an Anthropic key (revoked, leaked, another account) | `npx wrangler secret put ANTHROPIC_KEY_N`, then "Check keys now" on the dashboard. Console side (turn off auto-reload!): [ADD-KEYS.md](ADD-KEYS.md), part 2 |
+| Requests get `429 Gateway spending cap reached` | The shared rolling cap has been reached (currently $250 in `wrangler.jsonc`). It clears as older spending leaves the window. To spend more on purpose, e.g. before a renewal, `git pull`, raise `DAILY_SPEND_CAP_USD`, deploy, push, and lower it again afterwards |
+| Replace an Anthropic key (revoked, leaked, another account) | `npx wrangler secret put ANTHROPIC_KEY_N`, then "Check keys now" on the dashboard. Console side (turn off auto-reload!): [upstream keys](ADD-KEYS.md#owner) |
 | A seventh account | Code change: `SLOTS` and `Env` in `src/shared.ts`, a `CREDIT_EXPIRY_DAY_7` in `wrangler.jsonc`, then test against the mock |
-| Give an app, device or person access | Add a gateway key: [ADD-KEYS.md](ADD-KEYS.md), part 1. Revoke it by deleting the secret |
+| Give an app, device or person access | Add a gateway key: [create a key](ADD-KEYS.md#web). Revoke it by deleting the secret |
 | Rotate `main` | `npx wrangler secret put GATEWAY_KEY`, then update the apps that use it |
 | Gemini requests get `429 RESOURCE_EXHAUSTED` "Gateway stopped Gemini requests" | The estimated balance is used up. It resumes when the next monthly grant arrives. If Google's billing page shows more credit than the dashboard (say, credit from before 2026-12-17), add it as `GEMINI_EXTRA_CREDITS` and deploy; anything past Google's credit is charged to the card |
-| Gemini's grant amount or day changes, or its key changes | `GEMINI_MONTHLY_CREDIT_USD` / `GEMINI_CREDIT_SINCE` in `wrangler.jsonc` and deploy; `npx wrangler secret put GEMINI_API_KEY`. [ADD-KEYS.md](ADD-KEYS.md), part 4 |
+| Gemini's grant amount or day changes, or its key changes | `GEMINI_MONTHLY_CREDIT_USD` / `GEMINI_CREDIT_SINCE` in `wrangler.jsonc` and deploy; `npx wrangler secret put GEMINI_API_KEY`. [upstream keys](ADD-KEYS.md#owner) |
 | A GPT key runs out of credit | GPT requests move to the other GPT key; only when both are out do they fail (OpenAI's `429 credit_balance_exhausted`). Grey "Used up" on the dashboard, alert only if it ran out with under 90% spent through the gateway. Claude is not affected |
-| Replace a GPT key, or its credit or renewal day changes | `npx wrangler secret put OPENAI_API_KEY` (or `_2`); amount and day: `OPENAI_MONTHLY_CREDIT_USD(_2)` and `OPENAI_CREDIT_EXPIRY_DAY(_2)` in `wrangler.jsonc`, deploy, push. [ADD-KEYS.md](ADD-KEYS.md), part 3 |
+| Replace a GPT key, or its credit or renewal day changes | `npx wrangler secret put OPENAI_API_KEY` (or `_2`); amount and day: `OPENAI_MONTHLY_CREDIT_USD(_2)` and `OPENAI_CREDIT_EXPIRY_DAY(_2)` in `wrangler.jsonc`, deploy, push. [upstream keys](ADD-KEYS.md#owner) |
 | Alerts on a new phone | Install ntfy and subscribe to the topic on server `ntfy.sh`. The topic name is shown in the ntfy app of a phone that's already subscribed (or in `NTFY_TOPIC.txt` on the first PC); if none has it, make a new random one, `npx wrangler secret put NTFY_TOPIC`, and subscribe every phone to it |
 | Make the dashboard private | `npx wrangler secret put DASHBOARD_KEY` (README, "Online dashboard") |
 | A deploy broke something | `npx wrangler deployments list` shows recent deployments (a `secret put` also creates one); `npx wrangler rollback <version-id>` returns to the one before the bad deploy. Migrations are additive, so older code still works. Then fix, deploy, push |
@@ -166,7 +155,7 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
   broken key reports it immediately anyway. A check costs about $0.0002 for all six keys.
 - **Public dashboard (owner's choice).** It's kept cheap to abuse: data cached for a minute, "Check keys now" at most once
   per 5 minutes for everyone, organization IDs shortened, no keys or prompts, not indexed.
-- **$100 rolling-24-hour cap (owner's choice).** A runaway guard, not a budget.
+- **Shared spending cap.** The owner raised it from $100 to $250 on 2026-12-16. It uses estimated spend for the current UTC hour and the previous 23 hours.
 - **A key that Anthropic says is out of credit shows a full meter**, with a note that some credit was used outside the
   gateway (owner's request), even when the gateway's own estimate is lower.
 - **The dashboard shows projected unused credit as an overall estimate.** Each key row shows cycle spend and its renewal date.
@@ -178,7 +167,7 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - **GPT is a separate entry point, not a fallback (owner's choice, 2026-11-19).** Apps call it in OpenAI's format at
   `/openai/v1`. Translating Claude requests to GPT when Claude credit runs out was offered and declined: different
   models, tool formats and caching make the answers differ. It shares the gateway keys, the spending cap, the
-  dashboard and alerts, and is stored as slot `100`.
+  dashboard and alerts. The two keys use slots `100` and `101`.
 - **Gemini is a separate entry point that stops at its credit (owner's choice, 2026-12-17).** Same pattern as GPT
   (slot `200`, `/gemini`, Google's native and OpenAI-compatible formats). Unlike OpenAI, Google keeps charging the card
   after promotional credit runs out, so the gateway stops billed Gemini requests once its own estimated balance
@@ -226,8 +215,7 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
   few minutes. Tagging it would split it out on the dashboard. Its refresh interval should stay under 5 minutes, or each
   warm-up writes the cache again.
 - GPT: OpenAI's Costs API (`/v1/organization/costs`) would give exact GPT spend, but needs an Admin key (`sk-admin-…`).
-  Images, audio, files and batches aren't passed
-  through. A second GPT key would need slots 101+ and failover between them.
+  Dedicated images, audio, files and batch endpoints are outside the current routes.
 - Offered but not built:
   - a phone reminder a few days before a key renews with much credit left, so it gets used;
   - Message Batches passthrough (50% cheaper, but a batch must stay on the key that created it);
@@ -255,3 +243,4 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
   limit filled, recording and the spending caps stopped working, and Key 3 was used up unseen.
 - **2026-12-09:** keys 1 and 4 replaced (new accounts, renewing on the 28th and 27th).
 - **2026-12-03:** deployed app budgets, restricted usage reads, GPT background reconciliation, and the dashboard's available credit and model prices. Applied D1 migration `0008`.
+- **2026-12-21** Added instructions for scoped Worker access, gateway key handoff and three-provider examples. Documentation only.

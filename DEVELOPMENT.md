@@ -44,8 +44,8 @@ Nothing that records or checks is allowed to fail or slow down a request: every 
 
 | Table | Contents |
 |---|---|
-| `usage` | One row per metered call (`/v1/messages`, and GPT generations and embeddings with slot `100`): time, key slot, gateway key (`client`), app, model, status, tokens, estimated cost, raw `usage` JSON. Never prompts or replies |
-| `usage_daily` | Running totals per UTC day / slot / client / app / model. The dashboard reads only this (cheap) |
+| `usage` | One row per metered call (Claude slots `1`–`6`, GPT `100`/`101`, Gemini `200`): time, key slot, gateway key (`client`), app, model, status, tokens, estimated cost, raw `usage` JSON. Never prompts or replies |
+| `usage_daily` | Running totals per UTC day / slot / client / app / model. Source of grouped daily spend |
 | `usage_hourly` | Requests and cost per UTC hour: the activity heatmap and the spending cap |
 | `openai_background` | Pending and settled background response IDs, original caller metadata and polling state. Contains no prompts or replies |
 | `key_state` | Keys that reported running out of credit (Anthropic's "credit balance is too low", OpenAI's `credit_balance_exhausted`), until when |
@@ -55,7 +55,7 @@ Nothing that records or checks is allowed to fail or slow down a request: every 
 
 ### Configuration
 
-- **Secrets** (in Cloudflare only; `npx wrangler secret list` shows the names): `GATEWAY_KEY`, `GATEWAY_KEY_<NAME>`, `ANTHROPIC_KEY_1` … `_6`, `OPENAI_API_KEY` (the GPT key, optional), `GEMINI_API_KEY` (the Gemini key, optional), `NTFY_TOPIC`, optionally `DASHBOARD_KEY` (makes the dashboard private).
+- **Secrets** (in Cloudflare only; `npx wrangler secret list` shows the names): `GATEWAY_KEY`, `GATEWAY_KEY_<NAME>`, `ANTHROPIC_KEY_1` … `_6`, `OPENAI_API_KEY` and `OPENAI_API_KEY_2` (optional GPT keys), `GEMINI_API_KEY` (the Gemini key, optional), `NTFY_TOPIC`, optionally `DASHBOARD_KEY` (makes the dashboard private).
 - **Settings** (`vars` in `wrangler.jsonc`, deployed with the code): renewal days, monthly credit, key-check model and interval, spending cap, public URL. Keep every value a **string**; numbers there stop `.dev.vars` from loading under `wrangler dev`.
 - **App budgets and usage permissions:** `APP_DAILY_SPEND_CAP_USD_<NAME>` sets an optional budget per authenticated key. `GATEWAY_USAGE_READERS` lists existing keys that may read raw usage and status. A separate `GATEWAY_READ_KEY` secret grants read-only access.
 - A setting changed in the Cloudflare dashboard is overwritten by the next `npm run deploy`; change it in `wrangler.jsonc` instead. Secrets are never touched by a deploy.
@@ -88,7 +88,7 @@ The mock's keys behave differently (`sk-good-*` work, `sk-broke` is out of credi
 curl -X POST http://127.0.0.1:8798/__toggle -d '{"broke":false}'       # out-of-credit key gets credit back
 curl -X POST http://127.0.0.1:8798/__toggle -d '{"overloaded":true}'   # working keys answer 529
 curl -X POST http://127.0.0.1:8798/__toggle -d '{"extraModel":true}'   # a new model appears
-curl -X POST http://127.0.0.1:8798/__toggle -d '{"gptBroke":true}'     # the GPT key runs out of credit
+curl -X POST http://127.0.0.1:8798/__toggle -d '{"gptBroke":true}'     # GPT 1 runs out of credit, GPT 2 can still serve requests
 curl -X POST http://127.0.0.1:8798/__toggle -d '{"geminiBroke":true}'  # Google answers 402 (Prepay balance at $0)
 curl -X POST http://127.0.0.1:8798/__toggle -d '{"geminiRejectStreamOptions":true}'  # OpenAI-format Gemini rejects stream_options
 curl http://127.0.0.1:8798/__hits                                       # requests the gateway sent
@@ -101,12 +101,14 @@ GPT requests go to `http://127.0.0.1:8799/openai/v1/...` with `authorization: Be
 
 Gemini requests go to `http://127.0.0.1:8799/gemini/v1beta/models/gemini-3.8-flash:generateContent` with `x-goog-api-key: local-dev-gateway-key` (or `?key=`). `.dev.vars.example` gives the Gemini key a $0.05 credit, so a few dozen requests show the credit stop.
 
-If port 8798 is taken by another program, start the mock with `MOCK_PORT=8797 npm run mock` and change the three `8798` addresses in `.dev.vars` to match.
+If port 8798 is taken by another program, start the mock with `MOCK_PORT=8797 npm run mock` and change all `8798` addresses in `.dev.vars` to match.
 
 On Windows, `wrangler dev` processes started in the background survive the terminal and keep reloading when files change. Stop them when done, e.g. in PowerShell:
 `Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'node.exe','workerd.exe' -and $_.CommandLine -match 'wrangler|mock-anthropic' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`
 
 ## Checks
+
+To test the [HTTP snippets](HTTP-EXAMPLES.md) locally, replace the `base` assignment in the chosen shell with `http://127.0.0.1:8799`. For [Python](USING-THE-GATEWAY.md) and [Node.js](README.md#node), set `GATEWAY_BASE_URL` to that same URL. Use only `GATEWAY_API_KEY=local-dev-gateway-key` from the mock configuration. Run the list requests first and verify the provider paths in `http://127.0.0.1:8798/__hits`. Close the test shell afterwards to clear the overrides.
 
 ```bash
 npm run check   # TypeScript
@@ -123,7 +125,7 @@ Add a test in `test/` for any parsing or calculation logic you change. The dashb
 4. Verify on the live dashboard (`/`), or `curl https://<worker>/dashboard/data`.
 5. Commit and `git push`. If keys, renewal days, settings or decisions changed, update [HANDOVER.md](HANDOVER.md) in the same commit.
 
-Migrations: add a new numbered file (`0008_...sql`); never edit one that has been applied. Keep them additive (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN`).
+Migrations: add a new numbered file (next after `0008` is `0009_...sql`); never edit one that has been applied. Keep them additive (`CREATE TABLE IF NOT EXISTS`, `ALTER TABLE ... ADD COLUMN`).
 
 Deploys go straight to production: `npm run deploy` from any computer publishes that computer's code, so `git pull` first.
 

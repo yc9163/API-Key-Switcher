@@ -1,342 +1,179 @@
-# 如何添加 Key
+# 创建、交接和撤销网关 Key
 
-网关地址：`https://claude-multi-key-gateway.yunkangchen2017.workers.dev`
-Cloudflare Worker 名字：`claude-multi-key-gateway`
-项目文件夹（第一台电脑）：`C:\Users\YunkangChen\Desktop\api\claude-cloudflare-gateway\claude-cloudflare-gateway`；换电脑见 [HANDOVER.md](HANDOVER.md)。下面命令里的 `cd` 路径是第一台电脑的，在别的电脑上换成你 clone 下来的 `API-Key-Switcher` 文件夹。
+**只想调用模型？** 拿到一个网关 Key 后，直接看 [Claude、GPT 和 Gemini 调用示例](USING-THE-GATEWAY.md)。同一个值可以调用三家已配置的服务，费用计入网关所有者的上游账号。
 
-## 先分清要加哪种 key
+**要自己创建 Key？** 先接受 [Cloudflare 邀请](#access)，然后任选 [网页](#web) 或 [命令行](#cli) 创建一次，最后 [验证并交接](#verify)。网页方式不需要安装软件或下载仓库。[公开仪表盘](https://claude-multi-key-gateway.yunkangchen2017.workers.dev/) 只能查看用量、检查上游状态，不能创建 Key。
 
-| 要加的 | 用途 | 条件 |
-|---|---|---|
-| **Gateway key** | 给某台设备、某个 app 或某个朋友调用网关用 | 随时可加，不改代码，几秒生效 → 看第一部分 |
-| **Anthropic 账号 key** | 网关背后真正花额度的 Max 账号 | 6 个位置已满；可以替换，第 7 个要改代码 → 看第二部分 |
-| **GPT（OpenAI）key** | 用 OpenAI 的格式调用 GPT，走网关单独的入口 `/openai/v1` | 只有 1 个位置，不改代码 → 看第三部分 |
-| **Gemini key** | 用 Google 的格式调用 Gemini，走网关单独的入口 `/gemini` | 只有 1 个位置，不改代码 → 看第四部分 |
+<a name="access"></a>
 
----
+## 1. 所有者邀请可以管理网关的人
 
-## 第一部分：添加 gateway key
+1. 用有 **Super Administrator** 权限的账号登录 [Cloudflare 控制台](https://dash.cloudflare.com/)，进入 **Workers & Pages → claude-multi-key-gateway**。
+2. 在 Worker 的概览页点 **Invite**，输入朋友自己的邮箱，选择 **Editor** 后发送邀请。也可以在 **Manage Account → Members → Invite members** 添加权限策略，范围选 **Individual Workers**，仅勾选 `claude-multi-key-gateway`，角色选 **Editor**。
+3. 朋友用受邀邮箱登录自己的 Cloudflare 账号并接受邀请。确认在所有者的 Cloudflare 账户下能打开该 Worker。建议双方开启两步验证。无需共享账号密码、Cloudflare API Token、GitHub 写权限、独立 D1 权限或上游密钥。
 
-### 规则
+**只授权给可信的维护者。** 这是管理该 Worker 的 Secret 所需的最低角色。Editor 还能覆盖或删除其他 Secret、修改设置、部署能访问现有密钥和绑定数据库的代码。Cloudflare 不提供只允许新增 `GATEWAY_KEY_*` 的角色。如果只想让朋友使用模型，所有者可以自己完成下面步骤，只交付一个独立网关 Key。
 
-- **谁能加：**只有能登录你的 Cloudflare 账号的人。网关本身没有"加 key"的功能，这是故意的：能加 key 就能花你的额度。
-- **名字：**必须是 `GATEWAY_KEY_<名字>`，例如 `GATEWAY_KEY_TABLET`、`GATEWAY_KEY_FRIEND_A`。
-  - 名字只能用英文字母、数字和下划线，建议全大写。
-  - 不能用 `MAIN`：`main` 就是原来那个 `GATEWAY_KEY`。
-  - 名字会以小写形式（例如 `tablet`）出现在仪表盘和用量记录里，每个 key 的花费分开统计。
-- **类型：**必须选 **Secret（加密）**，不要选 Text / 普通变量。普通变量会明文显示，而且下次部署时会被清掉，key 就失效了。
-- **值：**一串 32 个字符以上的随机字符，生成方法见下面。首尾的空格和换行会被自动忽略。
-- **生效：**保存后几秒内就能用，不用重新部署，也不用改代码。
-- **数量：**免费版每个 Worker 最多 64 个变量加 secret，现在用了约 21 个。
-- **共用花费上限：**所有 gateway key 加起来，每 24 小时最多花 `DAILY_SPEND_CAP_USD`（现在是 $100）。超过以后网关会返回 429，等较早的花费移出 24 小时窗口后自动恢复。
-- **单个 app 的花费上限：**例如在 `wrangler.jsonc` 加 `"APP_DAILY_SPEND_CAP_USD_TABLET": "10"` 后部署，`tablet` key 按最近 24 小时估算花费单独限制，Claude 和 GPT 合计。达到上限后，其他 app 仍可用各自的额度。
-- **读取明细：**`local` key 可以继续运行同步和状态脚本。要发一个只读 key，可以单独设置 `GATEWAY_READ_KEY` secret。
+参考 [从 Worker 邀请成员](https://developers.cloudflare.com/changelog/post/2026-09-21-invite-members-to-workers/)、[成员权限管理](https://developers.cloudflare.com/fundamentals/manage-members/manage/) 和 [Workers 权限表](https://developers.cloudflare.com/workers/authorization/workers/)。
 
-### 生成一个随机的 key 值
+<a name="naming"></a>
 
-任选一种：
-- **密码管理器：**用它的"生成密码"功能，长度 32 以上，最省事，生成后直接存在里面。
-- **Mac / Linux 终端：**
-  ```bash
-  openssl rand -hex 32
-  ```
-- **Windows PowerShell：**
-  ```powershell
-  $b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b).TrimEnd('=').Replace('+','-').Replace('/','_')
-  ```
+## 2. 每个应用或使用者分配一个新名字
 
-### 方法 A：用网页添加（任何设备都行，包括手机）
+| 项目 | 示例和规则 |
+| --- | --- |
+| 用量看板上的名字 | `demo_7f3c` 仅为占位，**请换成自己的唯一名字**。用 1–32 个英文字母、数字或下划线，避开 `main`、`local` 和其他已有名称。 |
+| Cloudflare Secret 名 | 给名字加前缀并大写，例如 `GATEWAY_KEY_DEMO_7F3C`。网关将后缀转为小写记录用量。 |
+| Secret 值 | 每次单独生成的一串随机字符。**这个值才是应用的 API Key**。保存在密码管理器里，Cloudflare 保存后不再显示原文。 |
+| 应用环境变量 | `GATEWAY_API_KEY`。这个名字用于本指南及调用示例，不用在 Cloudflare 添加同名变量。 |
 
-1. 打开 https://dash.cloudflare.com 并登录。
-2. 左边菜单进入 **Workers & Pages**，点 **claude-multi-key-gateway**。
-3. 进入 **Settings → Variables and Secrets**（界面文字可能略有不同）。
-4. 点 **Add**：
-   - Type 选 **Secret**；
-   - Variable name 填 `GATEWAY_KEY_TABLET`（换成你要的名字）；
-   - Value 粘贴刚才生成的随机值。
-5. 点 **Deploy / Save**。
-6. **把这个值存进密码管理器。**Cloudflare 之后不会再显示 secret 的值。
+先在 **Settings → Variables and Secrets** 或 `npx wrangler secret list` 核对已有名称。**同名写入会替换旧值，旧客户端会失效。** 不要只改大小写，也不要复用已分配的值。名字和 `x-gateway-app` 标签可能出现在公开看板上，避开邮箱、真实姓名等隐私信息。主 Key 是 `GATEWAY_KEY`，`local` 在当前配置中有读取全部用量明细的权限。
 
-### 方法 B：在另一台电脑上用命令行添加
+<a name="web"></a>
 
-前提：那台电脑装了 Node.js 20 或更新的版本（https://nodejs.org）。不需要项目文件夹。（要改代码的话需要 22.18 或更新，见 HANDOVER.md。）
+## 3A. 在 Cloudflare 网页创建
 
-```bash
+先按[命名规则](#naming)查重。例如 `GATEWAY_KEY_DEMO_7F3C`，请把后缀换成自己的新名字。**编辑已有名称会使旧 Key 失效。**
+
+1. 用密码管理器生成并保存一串 **64 个随机十六进制字符**，或使用同等强度的随机字母数字串。每个 Key 用不同的值。也可以在已安装 Node.js 的私人终端执行下面的命令生成，复制并保存输出。
+   ```sh
+   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+   ```
+2. 在 [Cloudflare 控制台](https://dash.cloudflare.com/) 打开 **Workers & Pages → claude-multi-key-gateway → Settings → Variables and Secrets → Add**。
+3. **Type** 选 **Secret**，**Variable name** 填第 2 节选好的全新 `GATEWAY_KEY_...`，**Value** 粘贴保存好的随机值。不要选 Text，也不要把值写进 `wrangler.jsonc`。
+4. 点 **Deploy**。确认列表中出现新名称，稍等几秒即可 [验证](#verify)。无需另行运行 `wrangler deploy`。
+
+网页和 `wrangler secret put` 都会更新线上 Worker。详见 [Cloudflare Secret 操作说明](https://developers.cloudflare.com/workers/configuration/secrets/)。
+
+<a name="cli"></a>
+
+## 3B. 在自己的电脑上创建
+
+安装 [Git](https://git-scm.com/) 和 [Node.js](https://nodejs.org/) 22.18 或更新版本。在 PowerShell 或 Bash 中运行以下命令。已经下载过仓库就直接进入含 `wrangler.jsonc` 的项目根目录，跳过前两行。Windows 若拦截 npm 或 npx 脚本，可分别使用 `npm.cmd` 和 `npx.cmd`。
+
+```sh
+git clone https://github.com/yc9163/API-Key-Switcher.git
+cd API-Key-Switcher
+npm ci
 npx wrangler login
-npx wrangler secret put GATEWAY_KEY_TABLET --name claude-multi-key-gateway
+npx wrangler whoami
 ```
 
-第一条会打开浏览器，让你登录 Cloudflare 账号；第二条运行后，按提示粘贴 key 的值（输入时屏幕上不显示，这是正常的）。
+在浏览器中授权自己的 Cloudflare 账号。如果可以访问多个账户，先按 `whoami` 的结果指定**网关所属账户**。将下面的占位文字替换成该账户 ID。此设置只影响当前终端。不要把 D1 数据库 ID 当作账户 ID。
 
-如果那台电脑不是你自己的，用完一定要退出：
+- PowerShell 用 `$env:CLOUDFLARE_ACCOUNT_ID = '网关所属账户ID'`。
+- Bash 用 `export CLOUDFLARE_ACCOUNT_ID='网关所属账户ID'`。
+
+运行 `npx wrangler secret list` 检查目标。应该看到已有的 `GATEWAY_KEY`、`GATEWAY_KEY_...` 和上游 Secret 名称。若提示没权限、没有这个 Worker、要创建新 Worker 或名称列表明显不符，先停下核对授权、账户和项目目录。
+
+### Windows PowerShell 自动生成并上传
+
+在**私人终端**中整段运行以下代码。它会随机生成一个名称，检查远端名称和本地文件，然后运行 [创建脚本](new-gateway-key.ps1)。脚本会显示完整 Key，并将它明文写入 Git 已忽略的 `gateway-keys\<名字>.txt`。共享屏幕或开启终端录制时请改用网页。
+
+```powershell
+. {
+  $keyName = 'app_' + [guid]::NewGuid().ToString('N').Substring(0, 12)
+  $keyFile = ".\gateway-keys\$keyName.txt"
+  $secrets = npx.cmd wrangler secret list --format json
+  if ($LASTEXITCODE -ne 0) { throw 'Cannot list secrets' }
+  $names = ($secrets -join "`n" | ConvertFrom-Json -ErrorAction Stop).name
+  if ($names -notcontains 'GATEWAY_KEY') { throw 'Check the Cloudflare account and Worker' }
+  if ($names -contains "GATEWAY_KEY_$keyName" -or (Test-Path -LiteralPath $keyFile)) {
+    throw 'Name already in use'
+  }
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\new-gateway-key.ps1 -Name $keyName
+  if ($LASTEXITCODE -ne 0) { throw 'Check Cloudflare before retrying' }
+  $env:GATEWAY_API_KEY = (Get-Content -LiteralPath $keyFile -Raw -ErrorAction Stop).Trim()
+}
+```
+
+将 `$keyName` 和脚本生成的 Key 一起存入密码管理器。若上传后写文件失败，先检查线上是否已有该名称。每次重跑整段会分配新名字。接下来直接做 [验证](#verify)。
+
+### macOS、Linux 或 Windows 手动上传
+
+使用密码管理器生成并保存新值，规则同网页方式。下面的命令适用于 Bash 和 PowerShell。**先将示例名替换成已查重的新名字**。
+
+```sh
+npx wrangler secret put GATEWAY_KEY_DEMO_7F3C
+```
+
+等 Wrangler 提示输入时粘贴随机值并回车。不要把值作为命令行参数。上传成功后用 `npx wrangler secret list` 确认名称。此方式不会生成本地 Key 文件。
+
+<a name="verify"></a>
+
+## 4. 验证并交接
+
+先在当前终端设置 `GATEWAY_API_KEY`。使用上面 PowerShell 自动脚本且仍在原终端就跳过输入步骤。以下测试只读取 Claude 模型列表，不提交生成请求。
+
+**PowerShell** 的隐藏输入和测试如下。
+
+```powershell
+$secret = Read-Host 'Gateway Key' -AsSecureString
+$env:GATEWAY_API_KEY = [System.Net.NetworkCredential]::new('', $secret).Password
+```
+
+```powershell
+$env:GATEWAY_BASE_URL = 'https://claude-multi-key-gateway.yunkangchen2017.workers.dev'
+$headers = @{ 'x-api-key' = $env:GATEWAY_API_KEY; 'anthropic-version' = '2023-06-01' }
+$result = Invoke-RestMethod -Uri "$env:GATEWAY_BASE_URL/v1/models?limit=1" -Headers $headers -ErrorAction Stop
+$result.data | Select-Object -First 1 -Property id
+```
+
+**Bash** 使用 `curl` 从标准输入读取请求头。
+
 ```bash
-npx wrangler logout
+{
+  read -r -s -p 'Gateway Key: ' GATEWAY_API_KEY
+  printf '\n'
+  export GATEWAY_API_KEY
+  export GATEWAY_BASE_URL='https://claude-multi-key-gateway.yunkangchen2017.workers.dev'
+  curl -sS -w '\nHTTP %{http_code}\n' "$GATEWAY_BASE_URL/v1/models?limit=1" \
+    -H 'anthropic-version: 2023-06-01' -H @- <<EOF
+x-api-key: $GATEWAY_API_KEY
+EOF
+}
 ```
 
-### 方法 C：在这台电脑上添加（最省事）
+成功时能看到模型 ID。模型列表可以验证认证和这条路由，不能保证每个模型都有生成额度。接着在同一终端按 [PowerShell 或 curl](HTTP-EXAMPLES.md)、[Python](USING-THE-GATEWAY.md#models) 或 [Node.js](README.md#node) 示例按需测试三家服务。
 
-```powershell
-cd "C:\Users\YunkangChen\Desktop\api\claude-cloudflare-gateway\claude-cloudflare-gateway"
-powershell -ExecutionPolicy Bypass -File .\new-gateway-key.ps1 -Name tablet
-```
+| 现象 | 处理 |
+| --- | --- |
+| `401 Invalid gateway key` | 检查 Secret 名前缀、是否已部署、客户端是否使用完整随机值。刚保存时稍等再试。 |
+| `403`，涉及 `/gateway/status` 或 `/gateway/usage` | 普通网关 Key 默认没有明细权限。请用模型列表验证。反过来，`GATEWAY_READ_KEY` 只能读取明细，不能调用模型。 |
+| `429` 或 `503` | 阅读响应正文，区分上游限流、全局或单 Key 预算、Gemini 余额、预算查询失败和未配置上游。联系所有者确认，避免反复重试。 |
 
-它会自动生成随机值、上传到 Cloudflare，把 key 显示在屏幕上，并保存到 `gateway-keys\tablet.txt`。
+**交付给使用者**时，通过密码管理器的安全分享功能只交付这一个 Key 的值、网关地址和调用指南，另行告知预算及停用联系人。不要共享整个 `gateway-keys` 目录，不要把值放进仓库、截图、网页前端或公开笔记本。用完可关闭终端，或在 Bash 运行 `unset GATEWAY_API_KEY`，在 PowerShell 运行 `Remove-Item Env:GATEWAY_API_KEY`。不再维护时执行 `npx wrangler logout` 退出本机 Wrangler 登录。
 
-### 确认新 key 能用（不花额度）
+<a name="revoke"></a>
 
-`count_tokens` 只计算 token 数量，不收费，适合用来测试 key：
+## 5. 轮换、撤销与收回权限
 
-**Mac / Linux：**
-```bash
-curl https://claude-multi-key-gateway.yunkangchen2017.workers.dev/v1/messages/count_tokens \
-  -H "x-api-key: 你的新key" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" \
-  -d '{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hi"}]}'
-```
+- **计划更换**。先创建一个新名字，把使用方迁移到新值，验证后撤销旧 Key。若旧 Key 有单独预算，先让所有者给新名字配置预算。直接替换同名 Secret 会让旧值在变更生效后失效，历史统计仍归入原名。
+- **泄露或停用**。在 Worker 的 **Settings → Variables and Secrets** 核对完整名称，删除对应 Secret 并部署。也可在项目目录执行 `npx wrangler secret delete GATEWAY_KEY_DEMO_7F3C`，先把占位名换成要撤销的实际名称。之后用 `npx wrangler secret list` 确认已消失，并确认旧值访问模型列表返回 `401 Invalid gateway key`，再清理本地副本。脚本的 `-Remove` 仅检查 Wrangler 退出码，取消删除也可能被误判为成功并清掉本地文件。
+- **朋友不再维护**。所有者在 **Manage Account → Members** 移除对应 Worker 的权限策略，另行清点并撤销不再需要的网关 Key。取消邀请、收回 Editor 权限或退出 Wrangler 都不会自动撤销已签发的 Key。单独删除本地文件也不会停用远端 Key。
 
-**Windows PowerShell：**
-```powershell
-Invoke-RestMethod -Method Post -Uri "https://claude-multi-key-gateway.yunkangchen2017.workers.dev/v1/messages/count_tokens" `
-  -Headers @{ "x-api-key" = "你的新key"; "anthropic-version" = "2023-06-01" } -ContentType "application/json" `
-  -Body '{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hi"}]}'
-```
+<a name="owner"></a>
 
-返回类似 `{"input_tokens": 8}` 就说明成功了；返回 `Invalid gateway key` 的话，看后面的"常见问题"。
+## 附录 · 所有者维护预算和上游凭据
 
-在这台电脑上运行 `.\gateway-status.ps1`，可以看到现在所有 gateway key 的名字（只有名字，不显示值）。
+创建普通网关 Key 到上一步就完成了。下列操作影响整套生产网关。上游 Key 由服务商签发，仅保存在 Worker Secret 中，客户端只拿网关 Key。
 
-### 在设备上使用新 key
+| 服务 | Worker Secret | 对应的普通配置 |
+| --- | --- | --- |
+| [Anthropic Console](https://platform.claude.com/) | `ANTHROPIC_KEY_1` 至 `ANTHROPIC_KEY_6` | `CREDIT_EXPIRY_DAY_1` 至 `CREDIT_EXPIRY_DAY_6`，共用 `MONTHLY_CREDIT_USD` |
+| [OpenAI](https://platform.openai.com/api-keys) · GPT 1 | `OPENAI_API_KEY` | `OPENAI_CREDIT_EXPIRY_DAY`、`OPENAI_MONTHLY_CREDIT_USD` |
+| OpenAI · GPT 2 | `OPENAI_API_KEY_2` | `OPENAI_CREDIT_EXPIRY_DAY_2`、`OPENAI_MONTHLY_CREDIT_USD_2` |
+| [Google AI Studio](https://aistudio.google.com/apikey) · Gemini | `GEMINI_API_KEY` | `GEMINI_CREDIT_SINCE`、`GEMINI_MONTHLY_CREDIT_USD`、`GEMINI_EXTRA_CREDITS` |
 
-用法和官方 Anthropic API 一样：把网关地址当作 base URL，把 gateway key 当作 API key。只支持 Anthropic 原生格式，**不支持 OpenAI 格式**（没有 `/v1/chat/completions`）。
+在服务商后台选择正确的组织或项目。更换上游凭据前，先核对账单和额度期限。
 
-**Python：**
-```python
-import anthropic
+- Claude 在对应 Console 组织创建 API Key。若使用赠送额度，在 Billing → Promotional credits 核对 UTC 到期日。例如更换第 4 个账号时，同时核对 `ANTHROPIC_KEY_4` 和 `CREDIT_EXPIRY_DAY_4`。第 7 个账号需要扩展代码。
+- GPT 在目标组织的项目下创建 API Key，按表中 GPT 1 或 GPT 2 对应的名称更新。两个账号的金额和到期日独立。若只打算用赠送额度，请检查 Claude 和 GPT 账号的自动充值及其他付费设置。
+- Gemini 在 AI Studio 选择对应的结算项目，确认预付或后付模式。核对余额和过期时间，防止估算与实际账单有偏差。若首笔记录之前有可用额度，可按 `100@2027-11-17, 40@2027-10-17` 这样的格式补录，避免重复计入每月额度。
 
-client = anthropic.Anthropic(
-    api_key="你的新key",
-    base_url="https://claude-multi-key-gateway.yunkangchen2017.workers.dev",
-)
-msg = client.messages.create(
-    model="claude-opus-5-5",
-    max_tokens=1024,
-    messages=[{"role": "user", "content": "Hello"}],
-)
-```
+### 更新和验证
 
-**TypeScript / JavaScript：**
-```typescript
-import Anthropic from '@anthropic-ai/sdk';
-
-const client = new Anthropic({
-  apiKey: '你的新key',
-  baseURL: 'https://claude-multi-key-gateway.yunkangchen2017.workers.dev',
-});
-```
-
-**注意：不要把 `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` 设成整台电脑的全局环境变量。**如果那台设备上用 Claude Code，它会读到这两个变量，改用网关而不是你的 Max 订阅登录。而 Max 送的 API 额度**不能用于 Claude Code**，结果会报 "credit balance too low"。所以 key 写在项目代码或项目自己的配置里就好。
-
-### 停用、更换 key
-
-- **停用：**
-  - 网页：在 Variables and Secrets 里删除那个 secret；
-  - 命令行：`npx wrangler secret delete GATEWAY_KEY_TABLET --name claude-multi-key-gateway`；
-  - 这台电脑：`powershell -ExecutionPolicy Bypass -File .\new-gateway-key.ps1 -Name tablet -Remove`。
-
-  停用后，用这个 key 的设备立刻收到 401，其他 key 不受影响。
-- **更换（轮换）：**用同一个名字重新添加一个新值，旧值立刻失效。
-- **更换 `main`：**`npx wrangler secret put GATEWAY_KEY`。这台电脑上的同步脚本用的是自己的 `local` key，所以换 `main` 不会影响自动同步。
-
-### 常见问题
-
-| 现象 | 原因和解决方法 |
-|---|---|
-| `Invalid gateway key`（401） | 名字不是以 `GATEWAY_KEY_` 开头；复制 key 时多了或少了字符；刚加完还没过几秒；这个 key 已经被删除或替换 |
-| key 用了一段时间后突然失效 | 添加时类型选成了 Text（普通变量），部署时被清掉了。用 Secret 类型重新加一次 |
-| `Gateway spending cap reached`（429） | 24 小时内的总花费到了上限，所有 key 共用。想多花一些，就先 `git pull`，在 `wrangler.jsonc` 里调高 `DAILY_SPEND_CAP_USD`，运行 `npx wrangler deploy`，再 `git push` |
-| `credit balance too low` | 所有账号的额度都用完了，等到续期日恢复；或者是在 Claude Code 里用了网关（不支持，见上面） |
-
----
-
-## 第二部分：Anthropic 账号 key
-
-### 准备（每个新账号都要做）
-
-1. **关联额度：**在 claude.ai → Settings → Billing → API credits，把这个 Max 账号关联到一个 Claude Console 组织。新订阅要满 7 天才能领取额度。
-2. **创建 key：**在 Console（platform.claude.com）里，**在这个组织下**创建一个 API key。
-3. **关掉 Billing 里的 auto-reload（自动充值），不要绑定付款方式。**否则额度用完后会开始扣真钱，网关也不会切到别的号。
-4. **记下续期日：**在 Console → Billing → Promotional credits 里记下额度的过期日期（UTC），这就是续期日。
-
-### 替换某个位置的 key（1–6）
-
-一般在 key 被吊销、换了账号或者 key 泄露时才需要。在这台电脑上：
-
-```powershell
-cd "C:\Users\YunkangChen\Desktop\api\claude-cloudflare-gateway\claude-cloudflare-gateway"
-npx wrangler secret put ANTHROPIC_KEY_4
-```
-
-运行后粘贴新的 Anthropic key（以 `sk-ant-` 开头）。
-
-如果新账号的续期日不一样，打开 `wrangler.jsonc`，把 `"CREDIT_EXPIRY_DAY_4"` 改成新的日子（只填几号，例如 `"15"`），保存后运行：
-
-```powershell
-npx wrangler deploy
-```
-
-**确认：**
-- 运行 `.\gateway-status.ps1`，那一行的 `key_status` 应该是 `200`；
-- 或者在仪表盘上点 "Check keys now"。
-
-在别的设备上也可以只换 key：网页里把 `ANTHROPIC_KEY_4` 的值替换掉，或者运行 `npx wrangler secret put ANTHROPIC_KEY_4 --name claude-multi-key-gateway`。但**改续期日要在有这份代码的电脑上改 `wrangler.jsonc` 并部署**（先 `git pull`，部署后 `git push`）；在网页上直接改普通变量，下次部署时会被覆盖。
-
-### 加第 7 个及以上的账号
-
-现在代码只支持 6 个位置（`ANTHROPIC_KEY_1` 到 `ANTHROPIC_KEY_6`）。加第 7 个需要改几处代码并重新部署，见 HANDOVER.md 的 "Common situations"。
-
----
-
-## 第三部分：GPT（OpenAI）key
-
-网关可以再放 1 个 OpenAI 的 API key。它有自己单独的入口 `https://claude-multi-key-gateway.yunkangchen2017.workers.dev/openai/v1`，用 OpenAI 自己的请求格式，和 Claude 完全分开：
-- GPT 请求只用这个 key；Claude 请求永远不会转到 GPT，GPT 也不会转到 Claude。
-- 用的还是同样的 gateway key，共用每天 $100 的花费上限，用量和花费显示在仪表盘的 "GPT" 那一行，key 不能用了会推送到手机。
-
-### 准备
-
-1. 在 platform.openai.com → **API keys** 里创建一个 key（以 `sk-` 开头）。
-2. 在 **Settings → Billing** 里**关掉 auto recharge（自动充值）**，不要绑定付款方式。否则额度用完后会开始扣真钱。
-3. 记下每个月的额度金额和过期日（UTC）。
-
-### 添加或更换
-
-在有这份代码的电脑上（先 `git pull`）：
-
-```powershell
-cd "C:\Users\YunkangChen\Desktop\api\claude-cloudflare-gateway\claude-cloudflare-gateway"
-npx wrangler secret put OPENAI_API_KEY
-```
-
-粘贴 OpenAI 的 key。更换 key 也是这条命令，旧的立刻失效。
-
-**第二个 GPT key**（另一个 OpenAI 组织的额度）用 `npx wrangler secret put OPENAI_API_KEY_2`，额度和续期日填 `OPENAI_MONTHLY_CREDIT_USD_2`、`OPENAI_CREDIT_EXPIRY_DAY_2`。两个 key 像 Claude 一样：先用最快续期的那个，用完或出错自动切到另一个；接着之前某次回复继续聊（`previous_response_id`）时，会自动找到创建那次回复的 key。
-
-然后打开 `wrangler.jsonc`，填上额度金额和续期日（都要带引号）：
-
-```jsonc
-"OPENAI_CREDIT_EXPIRY_DAY": "15",
-"OPENAI_MONTHLY_CREDIT_USD": "50",
-```
-
-保存后运行 `npx wrangler deploy`，再 `git push`。没填的话也能用，只是仪表盘上没有额度进度条。
-
-### 确认（不花额度）
-
-```powershell
-Invoke-RestMethod -Uri "https://claude-multi-key-gateway.yunkangchen2017.workers.dev/openai/v1/models" `
-  -Headers @{ "authorization" = "Bearer 你的gateway key" }
-```
-
-返回模型列表就说明成功了。仪表盘上点 "Check keys now"，"GPT" 那一行应该显示 "Ready for GPT"。
-
-### 在设备上使用
-
-用 OpenAI 官方 SDK，把 base URL 设成网关的 `/openai/v1`，API key 填 **gateway key**（不是 OpenAI 的 key）：
-
-**Python：**
-```python
-from openai import OpenAI
-
-client = OpenAI(
-    api_key="你的gateway key",
-    base_url="https://claude-multi-key-gateway.yunkangchen2017.workers.dev/openai/v1",
-)
-reply = client.responses.create(model="gpt-6.1-sol", input="Hello")
-```
-
-**TypeScript / JavaScript：**
-```typescript
-import OpenAI from 'openai';
-
-const client = new OpenAI({
-  apiKey: '你的gateway key',
-  baseURL: 'https://claude-multi-key-gateway.yunkangchen2017.workers.dev/openai/v1',
-});
-```
-
-支持 Chat Completions、Responses（都支持流式）、Embeddings 和模型列表；图片、语音、文件、Batch 不支持。
-
-### 停用
-
-```powershell
-npx wrangler secret delete OPENAI_API_KEY
-```
-
-停用后 `/openai/v1` 返回 503，仪表盘上的 "GPT" 那一行消失，以前的用量记录还在。
-
----
-
-## 第四部分：Gemini key
-
-网关可以再放 1 个 Gemini 的 API key，入口是 `https://claude-multi-key-gateway.yunkangchen2017.workers.dev/gemini`，用 Google 自己的格式（google-genai SDK），也支持 Google 的 OpenAI 兼容格式。和 Claude、GPT 完全分开，用同样的 gateway key，共用每天的花费上限。
-
-**和 GPT 最大的不同：网关会在额度用完时自动停掉 Gemini。** Google 每个月 17 号送 $100，每笔额度一年后才过期，没用完的可以留到后面的月份继续用。网关按这个规则算余额（先用最快过期的那笔）。余额估算到 $0 时，网关就不再转发 Gemini 请求并推送到手机，等下个月新额度到了再恢复。因为 Google 的赠送额度用完后不会自己停，会接着从结算账号的信用卡扣钱（Postpay）。
-
-### 准备
-
-1. 在 Google AI Studio（aistudio.google.com）→ **API keys** 里，在已经绑定结算账号的项目下创建一个 key。
-2. 在 **Billing** 页面看一下是 Prepay 还是 Postpay。Prepay 的话把 auto-reload（自动充值）关掉；Postpay 的话额度用完会扣卡，靠网关的 $100 停止来兜底。
-3. 在 **Billing** 页面看一下现在的额度余额和每笔的过期日期，以后对照仪表盘用。
-
-### 添加或更换
-
-在有这份代码的电脑上（先 `git pull`）：
-
-```powershell
-cd "C:\Users\YunkangChen\Desktop\api\claude-cloudflare-gateway\claude-cloudflare-gateway"
-npx wrangler secret put GEMINI_API_KEY
-```
-
-粘贴 Gemini 的 key。额度设置在 `wrangler.jsonc` 里改（都要带引号），改完 `npx wrangler deploy`，再 `git push`：
-
-```jsonc
-"GEMINI_CREDIT_SINCE": "2026-12-17",   // 网关开始算的第一笔额度的日期；它是几号，每月就几号发额度
-"GEMINI_EXTRA_CREDITS": "",             // 在那之前就有的余额："金额@过期日"，例如 "100@2027-11-17, 40@2027-10-17"
-"GEMINI_MONTHLY_CREDIT_USD": "100",     // 每月发多少
-```
-
-如果仪表盘上的余额比 Google 账单页上的少（比如 12 月 17 号之前还有没用完的额度），就把那部分按"金额@过期日"填进 `GEMINI_EXTRA_CREDITS`。
-
-### 在设备上使用
-
-API key 填 **gateway key**（不是 Google 的 key）：
-
-**Python（google-genai SDK）：**
-```python
-from google import genai
-
-client = genai.Client(
-    api_key="你的gateway key",
-    http_options={"base_url": "https://claude-multi-key-gateway.yunkangchen2017.workers.dev/gemini"},
-)
-reply = client.models.generate_content(model="gemini-3.8-flash", contents="Hello")
-```
-
-**OpenAI 兼容格式（openai SDK）：** base URL 填 `https://claude-multi-key-gateway.yunkangchen2017.workers.dev/gemini/v1beta/openai/`。
-
-支持生成（含流式）、token 计数、embedding 和模型列表；文件、缓存、Batch、Live、图片和视频生成不支持。
-
-### 停用
-
-```powershell
-npx wrangler secret delete GEMINI_API_KEY
-```
-
----
-
-## 安全须知
-
-- **Cloudflare 账号要开两步验证（2FA）。**它是整个系统的总钥匙：能登录就能加 key、改代码、动所有 Worker 和数据库。
-- **`npx wrangler login` 只在自己的设备上用。**它会在那台设备上留下能管理你整个 Cloudflare 账号的凭证；在别人的设备上用完要 `npx wrangler logout`。
-- **gateway key 能花钱，`main` 和 `gateway-keys` 文件夹里的文件都不要发给别人。**想让朋友用，就单独给他加一个 key，不想给了随时删除。
-- **仪表盘（网关地址的首页 `/`）现在是公开的。**任何知道地址的人都能看到用量、续期日、gateway key 和 app 的名字、缩短的组织 ID，但看不到任何 key 或对话内容。想改回需要链接才能看，见 README 里的 "Online dashboard"。
-- **所有 key 的值都存进密码管理器。**Cloudflare 不会再显示 secret 的值，丢了只能换一个新的。
+1. 在 Cloudflare 编辑对应 Secret，或在项目目录用 `npx wrangler secret put` 加表中的完整名称。保存后检查仪表盘上**对应位置**的健康状态。Claude 和 GPT 各自在本服务内切换上游，模型列表成功可能来自另一个位置。确认切换后在服务商侧撤销旧凭据。只替换 Worker Secret 不会注销服务商处的旧值。
+2. [wrangler.jsonc](wrangler.jsonc) 中的配置值均为字符串。Claude 和 GPT 的到期日填 UTC 月内日期，未知填 `"0"`。Gemini 按首笔日期、每月金额及已有余额估算一年期额度，已有余额格式为 `金额@到期日`，多笔用逗号分隔。余额估计耗尽时网关暂停计费请求。实际账单以服务商为准。
+3. 仓库中的 `DAILY_SPEND_CAP_USD` 为 `"250"`，三家计费请求共用，线上以实际部署为准。可在 `vars` 里加 `"APP_DAILY_SPEND_CAP_USD_DEMO_7F3C": "10"`，将后缀换成真实名字大写，为该 Key 单独设置 10 美元预算。没有单独配置或为 `"0"` 时只受全局预算等限制。预算基于当前 UTC 小时及之前 23 个小时的已记录估算花费，并发请求和延迟入账可能导致超额。
+4. 只有修改普通配置或代码时才需要按 [部署指南](DEVELOPMENT.md) 同步代码、运行检查和测试并部署。控制台改动的同名普通变量可能被下次部署覆盖。增加上游槽位等维护事项见 [交接记录](HANDOVER.md)。
