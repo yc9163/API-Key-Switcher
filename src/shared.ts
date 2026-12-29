@@ -39,8 +39,12 @@ export interface Env {
   OPENAI_API_KEY_3?: string;
   OPENAI_CREDIT_EXPIRY_DAY_3?: string;
   OPENAI_MONTHLY_CREDIT_USD_3?: string;
-  // One Gemini key, served at /gemini/... in Google's own formats (native and OpenAI-compatible); never a fallback.
+  // Gemini keys, served at /gemini/... in Google's own formats (native and OpenAI-compatible); never a fallback.
   GEMINI_API_KEY?: string;
+  GEMINI_API_KEY_2?: string;
+  GEMINI_CREDIT_SINCE_2?: string;
+  GEMINI_MONTHLY_CREDIT_USD_2?: string;
+  GEMINI_EXTRA_CREDITS_2?: string;
   // Google adds GEMINI_MONTHLY_CREDIT_USD every month and each grant lasts a year, so unused credit carries over. The
   // gateway keeps the balance and stops Gemini requests when it reaches $0 (src/gemini-credit.ts).
   GEMINI_CREDIT_SINCE?: string; // First monthly grant counted (YYYY-MM-DD); its day of the month is the grant day.
@@ -62,6 +66,7 @@ export const OPENAI_SLOT = 100;
 export const OPENAI_SLOTS = [100, 101, 102];
 export const isOpenAISlot = (slot: number): boolean => slot >= 100 && slot < 200;
 export const GEMINI_SLOT = 200;
+export const isGeminiSlot = (slot: number) => slot === GEMINI_SLOT || slot === GEMINI_SLOT + 1;
 export const ANTHROPIC_ORIGIN = 'https://api.anthropic.com';
 export const OPENAI_ORIGIN = 'https://api.openai.com';
 export const GEMINI_ORIGIN = 'https://generativelanguage.googleapis.com';
@@ -103,7 +108,7 @@ export const openaiOrigin = (env: Env): string => env.OPENAI_UPSTREAM_ORIGIN || 
 export const geminiOrigin = (env: Env): string => env.GEMINI_UPSTREAM_ORIGIN || GEMINI_ORIGIN;
 /** How a key slot is named on the dashboard and in notifications. */
 export const keyLabel = (slot: number): string =>
-  isOpenAISlot(slot) ? `GPT ${slot - OPENAI_SLOT + 1}` : slot === GEMINI_SLOT ? 'Gemini' : `Claude ${slot}`;
+  isOpenAISlot(slot) ? `GPT ${slot - OPENAI_SLOT + 1}` : isGeminiSlot(slot) ? `Gemini ${slot - GEMINI_SLOT + 1}` : `Claude ${slot}`;
 
 /** The gateway key a caller sent: x-api-key (Anthropic SDKs), Authorization: Bearer (OpenAI SDKs), and for
  * /gemini paths also x-goog-api-key or ?key= (how Google's SDKs and examples send an API key). */
@@ -184,21 +189,31 @@ export function openaiBackends(env: Env, now: number): Backend[] {
   }).filter(({ key }) => key.length > 0);
 }
 
-/** First Gemini grant the balance counts from: GEMINI_CREDIT_SINCE, or today if it isn't a valid date. */
-export const geminiSince = (env: Env, now: number): string =>
-  /^\d{4}-\d{2}-\d{2}$/.test(env.GEMINI_CREDIT_SINCE?.trim() ?? '') ? env.GEMINI_CREDIT_SINCE!.trim() : utcDay(now);
+/** Separate Google billing accounts. A missing primary never renumbers the reserve. */
+export function geminiSettings(env: Env, slot: number) {
+  return slot === GEMINI_SLOT
+    ? { since: env.GEMINI_CREDIT_SINCE, monthly: env.GEMINI_MONTHLY_CREDIT_USD, extras: env.GEMINI_EXTRA_CREDITS }
+    : { since: env.GEMINI_CREDIT_SINCE_2, monthly: env.GEMINI_MONTHLY_CREDIT_USD_2, extras: env.GEMINI_EXTRA_CREDITS_2 };
+}
 
-/** The Gemini key, if one is configured. Kept out of backends(): Claude requests never fail over to it. Its "expiry"
- * is the next monthly grant, when stopped Gemini requests can resume. */
-export function geminiBackend(env: Env, now: number): Backend | null {
-  const key = env.GEMINI_API_KEY?.trim() ?? '';
-  return key ? { slot: GEMINI_SLOT, key, expiry: nextExpiry(Number(geminiSince(env, now).slice(8, 10)), now), provider: 'gemini' } : null;
+export function geminiSince(env: Env, slot: number, now: number): string {
+  const since = geminiSettings(env, slot).since?.trim();
+  return since && /^\d{4}-\d{2}-\d{2}$/.test(since) ? since : utcDay(now);
+}
+
+/** Fixed priority, independent of grant dates. */
+export function geminiBackends(env: Env, now: number): Backend[] {
+  const keys = [env.GEMINI_API_KEY?.trim(), env.GEMINI_API_KEY_2?.trim()];
+  return keys.flatMap((key, i): Backend[] => {
+    if (!key || keys.indexOf(key) !== i) return [];
+    const slot = GEMINI_SLOT + i;
+    return [{ slot, key, expiry: nextExpiry(Number(geminiSince(env, slot, now).slice(8)), now), provider: 'gemini' }];
+  });
 }
 
 /** Every configured key, Anthropic first: what the dashboard, key checks and alerts cover. */
 export function allKeys(env: Env, now: number): Backend[] {
-  const gemini = geminiBackend(env, now);
-  return [...backends(env, now), ...openaiBackends(env, now), ...(gemini ? [gemini] : [])];
+  return [...backends(env, now), ...openaiBackends(env, now), ...geminiBackends(env, now)];
 }
 
 /** Credit a key receives per billing cycle (0 = not set). */
@@ -207,7 +222,7 @@ export function monthlyCredit(env: Env, b: Backend): number {
     const vars = env as unknown as Record<string, string | undefined>;
     return Math.max(0, Number(vars[`OPENAI_MONTHLY_CREDIT_USD${openaiSuffix(b.slot)}`]) || 0);
   }
-  if (b.provider === 'gemini') return Math.max(0, Number(env.GEMINI_MONTHLY_CREDIT_USD) || 0);
+  if (b.provider === 'gemini') return Math.max(0, Number(geminiSettings(env, b.slot).monthly) || 0);
   return Number(env.MONTHLY_CREDIT_USD) || 200;
 }
 

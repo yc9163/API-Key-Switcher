@@ -4,8 +4,23 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { estimateGeminiCost, estimateGeminiCostForStop, geminiPriceFor, geminiPriceState, parseGeminiPricing, plausibleGemini } from '../src/gemini-pricing.ts';
 import { geminiBalance, parseExtraGrants } from '../src/gemini-credit.ts';
-import { classifyGemini, errorDetails, providedGatewayKey } from '../src/shared.ts';
+import { allKeys, geminiBackends, geminiSince, keyLabel, monthlyCredit, classifyGemini, errorDetails, providedGatewayKey } from '../src/shared.ts';
 import { geminiSse, geminiUsageFromJson, SseUsageScanner, type Usage } from '../src/usage.ts';
+
+test('Gemini primary stays first, with separate grants and stable slot IDs', () => {
+  const env = { GEMINI_API_KEY: 'gem-good', GEMINI_MONTHLY_CREDIT_USD: '100', GEMINI_CREDIT_SINCE: '2026-12-20',
+    GEMINI_API_KEY_2: 'gem-two', GEMINI_MONTHLY_CREDIT_USD_2: '10', GEMINI_CREDIT_SINCE_2: '2026-12-17' };
+  const now = Date.parse('2026-12-29T00:00Z');
+  const keys = allKeys(env, now);
+  assert.deepEqual(keys.map(b => [b.slot, keyLabel(b.slot), b.expiry?.day, monthlyCredit(env, b)]),
+    [[200, 'Gemini 1', 20, 100], [201, 'Gemini 2', 17, 10]]);
+  const since = geminiSince(env, 201, now);
+  assert.equal(geminiBalance(since, 10, '2026-12-29', []).balance, 10);
+  assert.equal(geminiBalance(since, 10, '2027-01-17', []).balance, 20);
+  assert.equal(geminiBalance(since, 10, '2027-01-17', [['2026-12-29', 3]]).balance, 17);
+  assert.deepEqual(geminiBackends({ ...env, GEMINI_API_KEY: '' }, now), [keys[1]]);
+  assert.deepEqual(geminiBackends({ ...env, GEMINI_API_KEY_2: ' gem-good ' }, now), [keys[0]]);
+});
 
 const enc = new TextEncoder();
 const USAGE = { promptTokenCount: 1200, cachedContentTokenCount: 200, candidatesTokenCount: 300, thoughtsTokenCount: 100,

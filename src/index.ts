@@ -20,7 +20,7 @@ import { maybeUpdateOpenAIPrices } from './openai-pricing';
 import { maybeUpdatePrices } from './pricing';
 import {
   backends, canReadGatewayUsage, classify, cooldownUntil, creditBackAt, error, errorDetails, gatewayKeys, json, keyLabel, keyOrder, keyState,
-  geminiBackend, loadOutOfCredit, openaiBackends, openaiOrigin, OUT_OF_CREDIT, providedGatewayKey, sameSecret, setOutOfCredit, upstreamOrigin,
+  geminiBackends, loadOutOfCredit, openaiBackends, openaiOrigin, OUT_OF_CREDIT, providedGatewayKey, sameSecret, setOutOfCredit, upstreamOrigin,
   type Backend, type Env,
 } from './shared';
 import { checkSpendLimit, readHealth, saveHealth, saveUsage, usageRows } from './store';
@@ -58,8 +58,7 @@ function cooldownFor(status: number, retryAfter: string | null): number {
 async function status(env: Env, keys: Backend[], now: number, extra: Record<string, unknown>): Promise<Response> {
   const order = keyOrder(keys, now).map((b) => b.slot);
   const health = await readHealth(env);
-  const gemini = geminiBackend(env, now);
-  const standalone = [...openaiBackends(env, now), ...(gemini ? [gemini] : [])];
+  const standalone = [...openaiBackends(env, now), ...geminiBackends(env, now)];
   const rows = await Promise.all([...keys, ...standalone].map(async (b) => {
     let keyStatus: number | string;
     let organizationId: string | null = null;

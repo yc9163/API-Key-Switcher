@@ -10,7 +10,7 @@ import { maybeUpdateOpenAIPrices, OPENAI_PRICING_URL, openaiPriceCatalog, openai
 import { claudePriceCatalog, estimateCost, maybeUpdatePrices, priceFor, priceState, PRICING_URL } from './pricing';
 import {
   addDays, allKeys, backends, classify, creditBackAt, cycleStart, DAY_MS, error, errorDetails, json, keyLabel, keyOrder,
-  keyState, loadOutOfCredit, monthlyCredit, nextRenewalAfter, GEMINI_SLOT, isOpenAISlot, openaiBackends, sameSecret, setOutOfCredit, spendCap,
+  keyState, loadOutOfCredit, monthlyCredit, nextRenewalAfter, isGeminiSlot, isOpenAISlot, openaiBackends, sameSecret, setOutOfCredit, spendCap,
   spendWindowStart, UNUSABLE, upstreamOrigin, utcDay, utcHour, type Backend, type Env,
 } from './shared';
 import { dailyUpsert, healthUpsert, readHealth, spendInWindow, type HealthResult } from './store';
@@ -92,6 +92,8 @@ export async function checkKeys(env: Env, now: number): Promise<void> {
   const creditReturned = new Set<number>();
   for (const { b, text, h } of results) {
     if (h.state === 'out_of_credit') await setOutOfCredit(env, b.slot, creditBackAt(b, now));
+    // A free model list cannot confirm that a depleted billing account received new credit.
+    else if (b.provider === 'gemini' && h.state === 'ok' && (keyState.outOfCredit.get(b.slot) ?? 0) > now) continue;
     else if (h.state === 'ok' && keyState.outOfCredit.has(b.slot)) {
       creditReturned.add(b.slot);
       await setOutOfCredit(env, b.slot, null);
@@ -113,6 +115,7 @@ export async function checkKeys(env: Env, now: number): Promise<void> {
       const reason = b.provider === 'openai' ? reasonFor(h, b) : b.provider === 'gemini' ? geminiReason(h, b) : describeHealth(h, b);
       return downAlert(env, b, h.state, reason, now);
     }
+    if (b.provider === 'gemini' && (keyState.outOfCredit.get(b.slot) ?? 0) > now) return;
     if (h.state === 'ok') return keyAlert(env, b.slot, false, creditReturned.has(b.slot) ? creditReturnHint(b, now) : '');
     return Promise.resolve();
   }));
@@ -189,10 +192,13 @@ export async function dashboardData(env: Env, now: number) {
   const checkModel = env.HEALTH_CHECK_MODEL || 'claude-opus-5-5';
   const status = await anthropicStatus(now);
   // Gemini credit carries over (each monthly grant lasts a year): its row shows the balance, not a monthly cycle.
-  const gem = keys.some((b) => b.provider === 'gemini') ? await geminiCredit(env, null, now) : null;
+  const gems = keys.filter((b) => b.provider === 'gemini');
+  const balances = new Map(await Promise.all(gems.map(async b => [b.slot, await geminiCredit(env, null, now, b)] as const)));
+  const available = gems.filter(b => balances.get(b.slot)!.balance > 0 && (keyState.outOfCredit.get(b.slot) ?? 0) <= now);
   const keyData = keys.map((b) => {
     const renewDay = b.expiry?.day ?? null;
-    const isGem = b.provider === 'gemini' && gem !== null;
+    const gem = balances.get(b.slot);
+    const isGem = gem !== undefined;
     const start = renewDay && !isGem ? cycleStart(today, renewDay) : null;
     const next = isGem ? gem.nextGrant : renewDay && start ? nextRenewalAfter(start, renewDay) : null;
     const granted = isGem ? gem.grants.reduce((a, g) => a + g.amount, 0) : 0;
@@ -203,7 +209,7 @@ export async function dashboardData(env: Env, now: number) {
       slot: b.slot,
       label: keyLabel(b.slot),
       provider: b.provider,
-      priority: b.provider === 'anthropic' ? order.indexOf(b.slot) + 1 : b.provider === 'openai' ? gptOrder.indexOf(b.slot) + 1 : null,
+      priority: b.provider === 'anthropic' ? order.indexOf(b.slot) + 1 : b.provider === 'openai' ? gptOrder.indexOf(b.slot) + 1 : available.indexOf(b) + 1 || null,
       renewDay,
       cycleStart: start,
       nextRenewal: next,
@@ -240,9 +246,9 @@ export async function dashboardData(env: Env, now: number) {
   const burnPerDay = sum((r) => r.day >= windowStart) / days;
   // Each provider's credit is only spent by its own requests, so projections use each one's own pace.
   const burnByProvider = {
-    anthropic: sum((r) => r.day >= windowStart && !isOpenAISlot(r.slot) && r.slot !== GEMINI_SLOT) / days,
+    anthropic: sum((r) => r.day >= windowStart && !isOpenAISlot(r.slot) && !isGeminiSlot(r.slot)) / days,
     openai: sum((r) => r.day >= windowStart && isOpenAISlot(r.slot)) / days,
-    gemini: sum((r) => r.day >= windowStart && r.slot === GEMINI_SLOT) / days,
+    gemini: sum((r) => r.day >= windowStart && isGeminiSlot(r.slot)) / days,
   };
 
   return {

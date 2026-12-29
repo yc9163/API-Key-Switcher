@@ -19,7 +19,7 @@
     --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a;
     --series-4: #eda100; --series-5: #e87ba4; --series-6: #008300;
     --gpt-1: #6250d6; --gpt-2: #9f50a8; --gpt-3: #0087a0;
-    --gemini: #e34948;
+    --gemini: #e34948; --gemini-2: #96702d;
     --other: #898781;
     --meter-fill: #2a78d6; --meter-track: #cde2fb;
     /* sequential blue for the heatmap, near zero receding toward the surface */
@@ -35,7 +35,7 @@
       --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
       --series-4: #c98500; --series-5: #d55181; --series-6: #008300;
       --gpt-1: #9085e9; --gpt-2: #ca7fd1; --gpt-3: #37b8cb;
-      --gemini: #e66767;
+      --gemini: #e66767; --gemini-2: #e4ba70;
       --meter-fill: #3987e5; --meter-track: color-mix(in srgb, #3987e5 18%, #1a1a19);
       --seq-0: #232321; --seq-1: #0d366b; --seq-2: #184f95; --seq-3: #256abf; --seq-4: #3987e5; --seq-5: #86b6ef;
     }
@@ -257,11 +257,11 @@ const DATA = /*__DATA__*/null;
   const KEY_CHECK_APP = '(key check)';
   const ADJUSTMENT_APP = '(manual adjustment)';
   const GPT_SLOT = 100; // first OpenAI slot in the usage tables
-  const GEMINI_SLOT = 200; // the Gemini key's
+  const GEMINI_SLOT = 200; // first Gemini account
   // Keep each key's label and colour stable even when another key is disabled.
   const isGptSlot = (slot) => Number(slot) >= GPT_SLOT && Number(slot) < GEMINI_SLOT;
-  const keyName = (slot) => (isGptSlot(slot) ? `GPT ${Number(slot) - GPT_SLOT + 1}` : Number(slot) === GEMINI_SLOT ? 'Gemini' : `Claude ${slot}`);
-  const keyColor = (slot) => (isGptSlot(slot) ? `var(--gpt-${Number(slot) - GPT_SLOT + 1}, var(--other))` : Number(slot) === GEMINI_SLOT ? 'var(--gemini)'
+  const keyName = (slot) => (isGptSlot(slot) ? `GPT ${Number(slot) - GPT_SLOT + 1}` : Number(slot) >= GEMINI_SLOT ? `Gemini ${Number(slot) - GEMINI_SLOT + 1}` : `Claude ${slot}`);
+  const keyColor = (slot) => (isGptSlot(slot) ? `var(--gpt-${Number(slot) - GPT_SLOT + 1}, var(--other))` : Number(slot) === GEMINI_SLOT ? 'var(--gemini)' : Number(slot) === 201 ? 'var(--gemini-2)'
     : slot >= 1 && slot <= 6 ? `var(--series-${slot})` : 'var(--other)');
   // GPT and Gemini have their own entry points; Claude keys stand in for each other, and so do the GPT keys.
   const isGpt = (k) => k.provider === 'openai' || k.provider === 'gemini';
@@ -335,13 +335,14 @@ const DATA = /*__DATA__*/null;
   function keyStatus(k) {
     const h = k.health;
     const code = h && h.httpStatus ? ` (${h.httpStatus})` : '';
+    if (k.geminiCredit && k.geminiCredit.balance <= 0) return { kind: 'neutral', label: 'Used up' };
     if (isOutOfCredit(k)) return usedUpHere(k) ? { kind: 'neutral', label: 'Used up' }
       : { kind: 'critical', label: 'Used up elsewhere' };
     if (h && h.state === 'upstream_error') return { kind: 'warning', label: `${providerName(k)} error` };
     if (h && HEALTH[h.state]) return { kind: HEALTH[h.state][0], label: HEALTH[h.state][1] + (HEALTH[h.state][0] === 'critical' ? code : '') };
     if (k.keyStatus !== undefined && k.keyStatus !== 200) return { kind: 'critical', label: `Key error (${k.keyStatus})` };
     if (k.coolingDown) return { kind: 'warning', label: 'Rate limited, paused' };
-    if (k.provider === 'gemini') return { kind: 'good', label: 'Ready for Gemini' };
+    if (k.provider === 'gemini') return k.priority > 1 ? { kind: 'neutral', label: 'Standby' } : { kind: 'good', label: 'Ready for Gemini' };
     if (k.priority === 1) return { kind: 'good', label: 'In use' };
     return { kind: 'neutral', label: `Standby (#${k.priority})` };
   }
@@ -629,11 +630,12 @@ const DATA = /*__DATA__*/null;
     const banner = $('banner');
     banner.hidden = down.length === 0 && !capHit;
     if (!banner.hidden) {
-      // One sentence per provider with a key down: Claude and GPT keys stand in for each other, Gemini has one key.
+      // One sentence per provider with a key down: Claude and GPT keys stand in for each other, Gemini switches only on exhaustion.
       const sentence = ([provider, family]) => {
         const all = D.keys.filter((k) => (k.provider || 'anthropic') === provider);
         const n = down.filter((k) => (k.provider || 'anthropic') === provider).length;
         if (!n) return null;
+        if (provider === 'gemini') return 'Check Gemini account status. Only exhausted balances trigger failover.';
         return n === all.length ? `No ${family} key can be used: ${family} requests will fail.`
           : `${n} ${family} key${n > 1 ? 's' : ''} can't be used; ${family} requests are going to the other key${all.length - n > 1 ? 's' : ''}.`;
       };
@@ -680,7 +682,7 @@ const DATA = /*__DATA__*/null;
     const every = D.checkIntervalMinutes || 60;
     $('credit-sub').textContent = 'Claude requests use the key whose credit expires soonest until it runs out or fails' +
       (D.keys.some((k) => k.provider === 'openai') ? '; GPT requests (/openai/v1) use the GPT keys the same way' : '') +
-      (D.keys.some((k) => k.provider === 'gemini') ? '; Gemini requests (/gemini) use the Gemini key and pause while its credit balance is at $0' : '') + '. ' +
+      (D.keys.some((k) => k.provider === 'gemini') ? '; Gemini requests (/gemini) use the first funded account in order and pause when credit runs out' : '') + '. ' +
       `Keys are checked automatically about every ${every % 60 ? `${every} minutes` : every === 60 ? 'hour' : `${every / 60} hours`} ` +
       '(when the gateway is used or this page is open), and right away when a request runs into a problem.';
     // Whether Anthropic's cost report (exact spend) accepts the keys; it normally needs an Admin API key.
@@ -752,7 +754,7 @@ const DATA = /*__DATA__*/null;
           el('div', {}, el('span', { class: 'amount' }, usd(used)), el('span', { class: 'muted' }, k.credit ? ` of ${usd(k.credit)}` : ' (credit not set)')),
           k.credit ? el('div', { class: 'meter', role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': k.credit, 'aria-valuenow': used.toFixed(2),
             'aria-label': `${keyName(k.slot)} credit used` }, el('div', { style: `width:${width}%` })) : null),
-        el('div', { 'data-label': 'Renews' }, k.renewDay && k.nextRenewal ? `${fmtDay(parseDay(k.nextRenewal))} · in ${k.daysLeft} day${k.daysLeft === 1 ? '' : 's'}` : 'not set'),
+        el('div', { 'data-label': gc ? 'Next grant' : 'Renews' }, k.renewDay && k.nextRenewal ? (gc ? `+${usd(gc.monthly)} · ${fmtDay(parseDay(k.nextRenewal))}` : `${fmtDay(parseDay(k.nextRenewal))} · in ${k.daysLeft} day${k.daysLeft === 1 ? '' : 's'}`) : 'not set'),
         el('div', { class: 'num', 'data-label': 'Today' }, usd(k.today)),
         el('div', { 'data-label': 'Last check' }, checkText),
         message ? el('p', { class: 'kmsg' }, message) : null);

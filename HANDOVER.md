@@ -16,7 +16,7 @@ knowing next time (a new key, a changed renewal day, a decision, a new idea) bel
 | Usage history | Cloudflare D1 database `claude-usage`. Nothing is ever deleted from it | — |
 | Anthropic keys | Cloudflare secrets `ANTHROPIC_KEY_1` … `_6` | Create a new key in that Console organization and `npx wrangler secret put ANTHROPIC_KEY_N` |
 | GPT (OpenAI) keys | Cloudflare secrets `OPENAI_API_KEY`, `OPENAI_API_KEY_2` and `OPENAI_API_KEY_3` | Create a key in the matching organization at platform.openai.com and [update only that Secret](ADD-KEYS.md#owner) |
-| Gemini key | Cloudflare secret `GEMINI_API_KEY` | Create a new key in Google AI Studio and `npx wrangler secret put GEMINI_API_KEY` |
+| Gemini keys | `GEMINI_API_KEY` and `GEMINI_API_KEY_2` | Use Google AI Studio and update the matching Secret. |
 | Gateway keys | Cloudflare secrets `GATEWAY_KEY` (`main`) and `GATEWAY_KEY_<NAME>`; the values also sit wherever each one is used (the apps, `gateway-keys\` on a PC) | Put a new value under the same name; the old value stops working |
 | Phone-alert topic | Cloudflare secret `NTFY_TOPIC`, plus `NTFY_TOPIC.txt` on the first PC | Put a new `NTFY_TOPIC` and subscribe the phone to it |
 | `usage\` CSVs and `report.html` | On each Windows PC that runs `sync-usage.ps1`; copies of D1 | The first sync on a new PC downloads everything again |
@@ -75,7 +75,9 @@ Auto-recharge was off on GPT 1 and GPT 2 at last check. Verify billing separatel
 
 ### Gemini key
 
-Added on 2026-12-17: one Gemini key at `/gemini` (README, "Gemini key"). Google adds $100 on the 17th of every
+Gemini 2 (slot 201) is the reserve. The $10 balance on 2026-12-29 is the first $10 grant dated 2026-12-17. Each 17th UTC adds $10, with each grant valid for one year. Keep `GEMINI_EXTRA_CREDITS_2` empty to avoid counting the opening grant twice. Use independent billing accounts.
+
+Added on 2026-12-17: the first Gemini key at `/gemini` (README, "Gemini key"). Google adds $100 on the 17th of every
 month and each grant expires a year later, so unused credit carries over (the owner, 2026-12-17). The gateway keeps
 that balance from the first grant counted (`GEMINI_CREDIT_SINCE` "2026-12-17", assumed to be the first) and stops
 billed Gemini requests at $0. If there was credit from before, it goes in `GEMINI_EXTRA_CREDITS`. The owner added the `GEMINI_API_KEY` secret on
@@ -131,7 +133,7 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 | Give an app, device or person access | Add a gateway key: [create a key](ADD-KEYS.md#web). Revoke it by deleting the secret |
 | Rotate `main` | `npx wrangler secret put GATEWAY_KEY`, then update the apps that use it |
 | Gemini requests get `429 RESOURCE_EXHAUSTED` "Gateway stopped Gemini requests" | The estimated balance is used up. It resumes when the next monthly grant arrives. If Google's billing page shows more credit than the dashboard (say, credit from before 2026-12-17), add it as `GEMINI_EXTRA_CREDITS` and deploy; anything past Google's credit is charged to the card |
-| Gemini's grant amount or day changes, or its key changes | `GEMINI_MONTHLY_CREDIT_USD` / `GEMINI_CREDIT_SINCE` in `wrangler.jsonc` and deploy; `npx wrangler secret put GEMINI_API_KEY`. [upstream keys](ADD-KEYS.md#owner) |
+| Gemini's grant amount or day changes, or its key changes | `GEMINI_MONTHLY_CREDIT_USD` / `GEMINI_CREDIT_SINCE` in `wrangler.jsonc` and deploy; `npx wrangler secret put GEMINI_API_KEY`. Append `_2` to all three names for Gemini 2. [upstream keys](ADD-KEYS.md#owner) |
 | A GPT key runs out of credit | GPT requests move to the next available GPT key. When all are exhausted the request fails (OpenAI's `429 credit_balance_exhausted`). Grey "Used up" on the dashboard, alert only if it ran out with under 90% spent through the gateway. Claude is not affected |
 | Replace a GPT key, or its credit or renewal day changes | Use `npx wrangler secret put` with the matching Secret. Apply the same suffix (none, `_2` or `_3`) to `OPENAI_MONTHLY_CREDIT_USD` and `OPENAI_CREDIT_EXPIRY_DAY` in `wrangler.jsonc`, then test, deploy and push any config changes. [upstream keys](ADD-KEYS.md#owner) |
 | Alerts on a new phone | Install ntfy and subscribe to the topic on server `ntfy.sh`. The topic name is shown in the ntfy app of a phone that's already subscribed (or in `NTFY_TOPIC.txt` on the first PC); if none has it, make a new random one, `npx wrangler secret put NTFY_TOPIC`, and subscribe every phone to it |
@@ -248,3 +250,4 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - **2026-12-03:** deployed app budgets, restricted usage reads, GPT background reconciliation, and the dashboard's available credit and model prices. Applied D1 migration `0008`.
 - **2026-12-21** Added instructions for scoped Worker access, gateway key handoff and three-provider examples. Documentation only.
 - **2026-12-29** Deployed support for GPT 3. The $27 opening spend was recorded and verified once in `usage_daily` (day `2026-12-18`, slot `102`, empty client, app `(manual adjustment)`, model `(used before the gateway)`). Do not reapply it when entering or replacing the secret. This leaves $73 before new calls. It drops out of the cycle total on 2027-01-18 UTC and creates no request or hourly spend. The monthly grant stays at $100. The owner enters `OPENAI_API_KEY_3` privately, which activates the slot.
+- **2026-12-29** Added Gemini 2 for manual secret entry. Slot 200 stays first until its credit runs out, then slot 201 serves billed requests. The original usage remains on slot 200.

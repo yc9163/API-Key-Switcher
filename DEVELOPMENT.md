@@ -11,7 +11,7 @@ For what the gateway does and how to use it, see [README.md](README.md).
 4. The response is passed through. Streams go through `meteredStream` (`src/usage.ts`), which keeps only the first and last 16 KB to read the token counts; non-streaming bodies are parsed whole.
 5. In the background (`ctx.waitUntil`) the request is recorded (`src/store.ts`: `usage`, `usage_daily`, `usage_hourly`), and periodic jobs run when due: key checks, the price refreshes, model discovery.
 6. `/openai/v1/...` goes to `src/openai.ts` instead: same gateway keys and spending cap, then the OpenAI keys in `keyOrder` with failover between them (never a fallback for Claude). Requests that continue or fetch a stored response move on from a key that answers "not found". They are recorded with slots `100`, `101` and `102` (`OPENAI_SLOTS`), priced with `src/openai-pricing.ts`, and shown individually as GPT 1, GPT 2 and GPT 3.
-7. `/gemini/...` goes to `src/gemini.ts` the same way, with the Gemini key (slot `200`, `GEMINI_SLOT`, priced with `src/gemini-pricing.ts`). It also stops billed requests once the Gemini credit balance (`src/gemini-credit.ts`: monthly grants that each last a year, soonest-expiring spent first) reaches $0, with today's spend counted in memory as well as in D1, because Google charges the card past promotional credit.
+7. `/gemini/...` goes to `src/gemini.ts` the same way, with independent Gemini balances (slots `200` and `201`, priced with `src/gemini-pricing.ts`). It also stops billed requests once the Gemini credit balance (`src/gemini-credit.ts`: monthly grants that each last a year, soonest-expiring spent first) reaches $0, with today's spend counted in memory as well as in D1, because Google charges the card past promotional credit.
 
 Nothing that records or checks is allowed to fail or slow down a request: every D1 write and outside call is best effort and wrapped in `try`.
 
@@ -44,7 +44,7 @@ Nothing that records or checks is allowed to fail or slow down a request: every 
 
 | Table | Contents |
 |---|---|
-| `usage` | One row per metered call (Claude slots `1`–`6`, GPT `100`/`101`/`102`, Gemini `200`): time, key slot, gateway key (`client`), app, model, status, tokens, estimated cost, raw `usage` JSON. Never prompts or replies |
+| `usage` | One row per metered call (Claude slots `1`–`6`, GPT `100`/`101`/`102`, Gemini `200`/`201`): time, key slot, gateway key (`client`), app, model, status, tokens, estimated cost, raw `usage` JSON. Never prompts or replies |
 | `usage_daily` | Running totals per UTC day / slot / client / app / model. Source of grouped daily spend |
 | `usage_hourly` | Requests and cost per UTC hour: the activity heatmap and the spending cap |
 | `openai_background` | Pending and settled background response IDs, original caller metadata and polling state. Contains no prompts or replies |
@@ -55,7 +55,7 @@ Nothing that records or checks is allowed to fail or slow down a request: every 
 
 ### Configuration
 
-- **Secrets** (in Cloudflare only; `npx wrangler secret list` shows the names): `GATEWAY_KEY`, `GATEWAY_KEY_<NAME>`, `ANTHROPIC_KEY_1` … `_6`, `OPENAI_API_KEY`, `OPENAI_API_KEY_2` and `OPENAI_API_KEY_3` (optional GPT keys), `GEMINI_API_KEY` (the Gemini key, optional), `NTFY_TOPIC`, optionally `DASHBOARD_KEY` (makes the dashboard private).
+- **Secrets** (in Cloudflare only; `npx wrangler secret list` shows the names): `GATEWAY_KEY`, `GATEWAY_KEY_<NAME>`, `ANTHROPIC_KEY_1` … `_6`, `OPENAI_API_KEY`, `OPENAI_API_KEY_2` and `OPENAI_API_KEY_3` (optional GPT keys), `GEMINI_API_KEY` and `GEMINI_API_KEY_2` (optional), `NTFY_TOPIC`, optionally `DASHBOARD_KEY` (makes the dashboard private).
 - **Settings** (`vars` in `wrangler.jsonc`, deployed with the code): renewal days, monthly credit, key-check model and interval, spending cap, public URL. Keep every value a **string**; numbers there stop `.dev.vars` from loading under `wrangler dev`.
 - **App budgets and usage permissions:** `APP_DAILY_SPEND_CAP_USD_<NAME>` sets an optional budget per authenticated key. `GATEWAY_USAGE_READERS` lists existing keys that may read raw usage and status. A separate `GATEWAY_READ_KEY` secret grants read-only access.
 - A setting changed in the Cloudflare dashboard is overwritten by the next `npm run deploy`; change it in `wrangler.jsonc` instead. Secrets are never touched by a deploy.
@@ -101,7 +101,7 @@ curl http://127.0.0.1:8798/__ntfy                                       # phone 
 
 GPT requests go to `http://127.0.0.1:8799/openai/v1/...` with `authorization: Bearer local-dev-gateway-key`; a successful billed request with only GPT 3 funded should have `x-gateway-backend: gpt-3` and a single usage entry on slot `102`. This also applies to `background: true` whether the response completes on creation or on retrieval. The mock's Responses stream ends with a `response.completed` line longer than the 16 KB the gateway keeps, like long real replies.
 
-Gemini requests go to `http://127.0.0.1:8799/gemini/v1beta/models/gemini-3.8-flash:generateContent` with `x-goog-api-key: local-dev-gateway-key` (or `?key=`). `.dev.vars.example` gives the Gemini key a $0.05 credit, so a few dozen requests show the credit stop.
+Gemini requests go to `http://127.0.0.1:8799/gemini/v1beta/models/gemini-3.8-flash:generateContent` with `x-goog-api-key: local-dev-gateway-key` (or `?key=`). `.dev.vars.example` gives the Gemini key a $0.05 credit, so a few dozen requests switch to Gemini 2. Set `geminiBroke` to true to force a 402 on the primary, then `gemini2Broke` for both. Use fresh local D1 state to reset depletion markers.
 
 If port 8798 is taken by another program, start the mock with `MOCK_PORT=8797 npm run mock` and change all `8798` addresses in `.dev.vars` to match.
 
@@ -141,4 +141,4 @@ Deploys go straight to production: `npm run deploy` from any computer publishes 
 - Remote D1 limits on the free plan: 5 million rows read and 100,000 rows written per day. Each request writes about five rows.
 - In `report-template.html`, the header uses the CSS class `top`; don't reuse it inside other components.
 - `npm test` runs the TypeScript with Node directly, which can't follow extensionless imports such as `./store`. Keep parsing and calculation code in modules with no runtime imports (`usage.ts`, `pricing.ts`, `openai-pricing.ts`, `shared.ts`) so tests can load it.
-- The GPT keys use slots `100`, `101` and `102` and the Gemini key slot `200` in every table; Claude slots stay 1-6 (more would be 7, 8, ...). The dashboard names and colours keys by slot (`keyName`, `keyColor` in the page; `keyLabel` in `src/shared.ts`).
+- The GPT keys use slots `100`, `101` and `102` and the Gemini keys slots `200` and `201` in every table; Claude slots stay 1-6 (more would be 7, 8, ...). The dashboard names and colours keys by slot (`keyName`, `keyColor` in the page; `keyLabel` in `src/shared.ts`).

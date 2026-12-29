@@ -16,7 +16,7 @@
 // Gemini side, under /gemini (GEMINI_UPSTREAM_ORIGIN=http://127.0.0.1:8798/gemini), by x-goog-api-key (native) or
 // Authorization: Bearer (OpenAI-compatible):
 //   gem-good          generateContent, streamGenerateContent (alt=sse and JSON array), countTokens, embedContent,
-//                     openai/chat/completions; 402 while state.geminiBroke is true; anything else 400 API_KEY_INVALID
+//                     openai/chat/completions; 402 while state.geminiBroke is true; gem-two uses gemini2Broke independently
 // Controls:
 //   POST /__toggle {"broke":false,"overloaded":true,"extraModel":true,"gptBroke":true,"geminiBroke":true}   change behaviour
 //                    (sk-good-* answer 529 when overloaded)
@@ -28,7 +28,7 @@ import http from 'node:http';
 
 const PORT = Number(process.env.MOCK_PORT || 8798);
 const state = { broke: true, overloaded: false, extraModel: false, gptBroke: false, gpt2Broke: false, gpt3Broke: false,
-  gptBackgroundImmediate: false, geminiBroke: false };
+  gptBackgroundImmediate: false, geminiBroke: false, gemini2Broke: false };
 const openaiAccounts = new Map([
   ['sk-openai-good', { org: 'user-mockorganization', flag: 'gptBroke' }],
   ['sk-openai-two', { org: 'user-mocksecond', flag: 'gpt2Broke' }],
@@ -152,9 +152,9 @@ function gemini(req, res, url, request, json) {
   const path = url.pathname.slice('/gemini'.length);
   hits.push({ key, path: `/gemini${path}${url.search}`, maxTokens: null, streamOptions: request.stream_options ?? null });
   const fail = (code, status, message) => json(code, { error: { code, message, status } });
-  if (key !== 'gem-good') return fail(400, 'INVALID_ARGUMENT', 'API key not valid. Please pass a valid API key. [reason: API_KEY_INVALID]');
+  if (key !== 'gem-good' && key !== 'gem-two') return fail(400, 'INVALID_ARGUMENT', 'API key not valid. Please pass a valid API key. [reason: API_KEY_INVALID]');
   const billed = /:(generateContent|streamGenerateContent|embedContent)$/.test(path) || /\/openai\/(chat\/completions|embeddings)$/.test(path);
-  if (state.geminiBroke && billed) return fail(402, 'FAILED_PRECONDITION', 'Your prepayment credits are depleted.');
+  if ((key === 'gem-two' ? state.gemini2Broke : state.geminiBroke) && billed) return fail(402, 'FAILED_PRECONDITION', 'Your prepayment credits are depleted.');
   const model = /models\/([^/:]+)/.exec(path)?.[1] ?? request.model ?? 'gemini-3.8-flash';
   const reply = (text, usage) => ({ candidates: [{ content: { role: 'model', parts: [{ text }] }, finishReason: 'STOP' }],
     usageMetadata: usage, modelVersion: model, serviceTier: request.serviceTier ?? 'standard', responseId: 'gem_mock' });

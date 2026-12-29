@@ -1,7 +1,7 @@
-/** Gemini passthrough for one Gemini API key (GEMINI_API_KEY) at /gemini/..., in Google's own formats: the native API
+/** Gemini passthrough for two Gemini accounts in fixed order at /gemini/..., in Google's own formats: the native API
  * (/gemini/v1beta/models/{model}:generateContent and friends, used by the google-genai SDKs) and Google's
  * OpenAI-compatible endpoint (/gemini/v1beta/openai/...). It uses the gateway keys and spending caps, records usage
- * like Claude's (slot GEMINI_SLOT), and stops forwarding billed requests once the credit balance (monthly grants that
+ * like Claude's (slots 200 and 201), and stops forwarding billed requests once the credit balance (monthly grants that
  * each last a year: src/gemini-credit.ts) reaches $0: Google keeps charging the billing account's card after
  * promotional credit runs out, so the gateway is the brake. Never a fallback for Claude or GPT requests. Never logs
  * prompts, keys or replies. */
@@ -10,7 +10,7 @@ import { geminiBalance, parseExtraGrants, type CreditBalance } from './gemini-cr
 import { estimateGeminiCostForStop } from './gemini-pricing';
 import { openaiError } from './openai';
 import {
-  classifyGemini, creditBackAt, errorDetails, GEMINI_SLOT, geminiBackend, geminiOrigin, geminiSince, keyLabel,
+  classifyGemini, creditBackAt, errorDetails, geminiBackends, geminiSettings, geminiOrigin, geminiSince, keyLabel,
   keyState, monthlyCredit, setOutOfCredit, utcDay, type Backend, type Env,
 } from './shared';
 import { checkSpendLimit, saveHealth, saveUsage, type HealthResult } from './store';
@@ -43,34 +43,41 @@ export function geminiError(status: number, message: string, googleStatus: strin
 // request and refreshed in the background at most once a minute, plus what this instance has priced today. Today counts
 // as the larger of the two, so the stop holds even when recording fails (on 2026-12-16 a full database silently
 // disabled the other spending limits).
-const credit = { since: '', days: [] as Array<[string, number]>, loadedAt: 0, today: '', localToday: 0 };
+const newCredit = () => ({ since: '', days: [] as Array<[string, number]>, loadedAt: 0, today: '', localToday: 0 });
+type CreditCache = ReturnType<typeof newCredit>;
+const credits = new Map<number, CreditCache>();
 
-async function loadCredit(env: Env, since: string): Promise<void> {
+async function loadCredit(env: Env, slot: number, since: string, credit: CreditCache): Promise<void> {
   try {
     const { results } = await env.USAGE_DB!.prepare(`SELECT day, SUM(est_cost_usd) AS usd FROM usage_daily
-        WHERE slot = ?1 AND day >= ?2 GROUP BY day ORDER BY day`).bind(GEMINI_SLOT, since).all<{ day: string; usd: number }>();
+        WHERE slot = ?1 AND day >= ?2 GROUP BY day ORDER BY day`).bind(slot, since).all<{ day: string; usd: number }>();
     if (credit.since === since) credit.days = results.map((r) => [r.day, r.usd]);
   } catch {
-    // Keep the previous figures.
+    // Do not treat a failed first read as a full balance on a paid account.
+    if (!credit.loadedAt) throw new Error('Gemini usage unavailable');
   }
 }
 
 /** The Gemini credit balance now (grants, expiries and spend replayed from the first grant). */
-export async function geminiCredit(env: Env, ctx: ExecutionContext | null, now: number): Promise<CreditBalance> {
-  const since = geminiSince(env, now);
+export async function geminiCredit(env: Env, ctx: ExecutionContext | null, now: number, b: Backend): Promise<CreditBalance> {
+  const since = geminiSince(env, b.slot, now);
+  const credit = credits.get(b.slot) ?? newCredit();
+  credits.set(b.slot, credit);
   const today = utcDay(now);
   if (credit.since !== since) Object.assign(credit, { since, days: [], loadedAt: 0 });
   if (credit.today !== today) Object.assign(credit, { today, localToday: 0 });
   if (credit.loadedAt === 0 || !ctx) {
+    await loadCredit(env, b.slot, since, credit);
     credit.loadedAt = now;
-    await loadCredit(env, since);
   } else if (now - credit.loadedAt > CREDIT_REFRESH_MS) {
     credit.loadedAt = now;
-    ctx.waitUntil(loadCredit(env, since));
+    ctx.waitUntil(loadCredit(env, b.slot, since, credit));
   }
   const days = credit.days.filter(([d]) => d !== today);
-  days.push([today, Math.max(credit.days.find(([d]) => d === today)?.[1] ?? 0, credit.localToday)]);
-  return geminiBalance(since, Math.max(0, Number(env.GEMINI_MONTHLY_CREDIT_USD) || 0), today, days, parseExtraGrants(env.GEMINI_EXTRA_CREDITS));
+  // Include spend already recorded before this isolate started when adding its next response.
+  credit.localToday = Math.max(credit.days.find(([d]) => d === today)?.[1] ?? 0, credit.localToday);
+  days.push([today, credit.localToday]);
+  return geminiBalance(since, monthlyCredit(env, b), today, days, parseExtraGrants(geminiSettings(env, b.slot).extras));
 }
 
 /** When stopped Gemini requests can resume: the next monthly grant (not "an hour from now" on a grant day, which is
@@ -81,7 +88,8 @@ const resumeAt = (balance: CreditBalance | null, b: Backend, now: number): numbe
 /** Prices one Gemini response, counts it toward the credit stop, and records it. */
 function record(env: Env, now: number, outcome: Parameters<typeof saveUsage>[2], usage: Usage): Promise<void> {
   const cost = outcome.status === 200 ? estimateGeminiCostForStop(usage) : 0;
-  if (cost && credit.today === utcDay(now)) credit.localToday += cost;
+  const credit = credits.get(outcome.slot);
+  if (cost && credit && credit.today === utcDay(now)) credit.localToday += cost;
   return saveUsage(env, now, { ...outcome, usage, cost });
 }
 
@@ -119,22 +127,11 @@ export async function handleGemini(request: Request, env: Env, ctx: ExecutionCon
     route?.openai ? openaiError(status, message, code, extra) : geminiError(status, message, googleStatus, extra);
   if (!route) return fail(404, `Unsupported path. Supported: ${SUPPORTED}.`, 'NOT_FOUND', 'not_found');
   if (request.method !== route.method) return fail(405, 'Method not allowed.', 'INVALID_ARGUMENT', 'method_not_allowed');
-  const b = geminiBackend(env, now);
-  if (!b) return fail(503, 'No Gemini key is configured on the gateway (GEMINI_API_KEY).', 'UNAVAILABLE', 'not_configured');
-  let balance: CreditBalance | null = null;
+  const keys = geminiBackends(env, now);
+  if (!keys.length) return fail(503, 'No Gemini key is configured on the gateway (GEMINI_API_KEY).', 'UNAVAILABLE', 'not_configured');
   if (route.metered) {
     const limit = await checkSpendLimit(env, ctx, now, client);
     if (limit) return fail(limit.status, limit.message, 'RESOURCE_EXHAUSTED', limit.code, { 'retry-after': limit.status === 429 ? '900' : '30' });
-    balance = monthlyCredit(env, b) || env.GEMINI_EXTRA_CREDITS ? await geminiCredit(env, ctx, now) : null;
-    if (balance && balance.balance <= 0) {
-      const next = balance.nextGrant ? `when the next $${monthlyCredit(env, b)} arrives on ${balance.nextGrant}` : 'when credit is added';
-      // Routine, so no phone alert: the dashboard shows the balance used up (one database write, not one per blocked
-      // request). The mark clears when a billed request succeeds again after the next grant.
-      if (!keyState.outOfCredit.has(b.slot)) ctx.waitUntil(setOutOfCredit(env, b.slot, resumeAt(balance, b, now)));
-      const over = -balance.balance;
-      return fail(429, `Gateway stopped Gemini requests: the Gemini credit balance is used up (${over < 0.01 ? 'less than $0.01' : `about $${over.toFixed(2)}`} over). They resume ${next}.`,
-        'RESOURCE_EXHAUSTED', 'gemini_credit_used', { 'retry-after': '3600' });
-    }
   }
   let body: ArrayBuffer | null = null;
   if (request.method === 'POST') {
@@ -146,10 +143,6 @@ export async function handleGemini(request: Request, env: Env, ctx: ExecutionCon
   params.delete('key');
   const query = params.toString();
   const target = `${geminiOrigin(env)}${path}${query ? `?${query}` : ''}`;
-  const headers = new Headers(route.openai ? { authorization: `Bearer ${b.key}` } : { 'x-goog-api-key': b.key });
-  if (body) headers.set('content-type', request.headers.get('content-type') || 'application/json');
-  const accept = request.headers.get('accept');
-  if (accept) headers.set('accept', accept);
   const nativeModel = NATIVE_ACTIONS.exec(path)?.[2] ?? null;
   const fallbackModel = route.metered ? nativeModel ?? requestModel(body) : null;
   const app = request.headers.get('x-gateway-app')?.trim().slice(0, 64) || null;
@@ -157,64 +150,89 @@ export async function handleGemini(request: Request, env: Env, ctx: ExecutionCon
   // Streamed OpenAI-format chats report usage only when asked. If Google ever rejects the added stream_options
   // (a 400, which isn't billed), the request is sent again exactly as the caller wrote it.
   const withUsage = route.openai && path.endsWith('/chat/completions') && body ? withStreamUsage(body) : body;
-  let upstream: Response;
-  try {
-    upstream = await fetch(target, { method: request.method, headers, body: withUsage, redirect: 'manual' });
-    if (withUsage !== body && upstream.status === 400) {
-      const text = await upstream.text();
-      upstream = /stream_options|include_usage/i.test(text)
-        ? await fetch(target, { method: request.method, headers, body, redirect: 'manual' })
-        : new Response(text, { status: 400, headers: upstream.headers });
+  let failovers = 0;
+  for (const b of keys) {
+    let balance: CreditBalance | null = null;
+    if (route.metered) {
+      if ((keyState.outOfCredit.get(b.slot) ?? 0) > now) continue;
+      if (monthlyCredit(env, b) || geminiSettings(env, b.slot).extras) {
+        try {
+          balance = await geminiCredit(env, ctx, now, b);
+        } catch {
+          return fail(503, 'Cannot verify Gemini credit.', 'UNAVAILABLE', 'gemini_credit_unavailable', { 'retry-after': '30' });
+        }
+        if (balance.balance <= 0) {
+          ctx.waitUntil(setOutOfCredit(env, b.slot, resumeAt(balance, b, now)));
+          continue;
+        }
+      }
     }
-  } catch {
-    // The request may have reached Google: don't repeat it (it could be charged twice).
-    return fail(502, 'Upstream connection failed; request was not automatically retried.', 'UNAVAILABLE', 'upstream_unreachable');
-  }
-  let errorText: string | null = null;
-  if (!upstream.ok) errorText = await upstream.text();
-  if (errorText !== null) {
-    const state = classifyGemini(upstream.status, errorText);
-    if (state === 'out_of_credit' || state === 'invalid_key' || state === 'billing') {
-      const h = { slot: b.slot, state, httpStatus: upstream.status, message: errorDetails(errorText).message, organizationId: null };
-      if (state === 'out_of_credit') ctx.waitUntil(setOutOfCredit(env, b.slot, resumeAt(balance, b, now)));
-      ctx.waitUntil(saveHealth(env, h));
-      ctx.waitUntil(downAlert(env, b, state, geminiReason(h, b), now));
+    let upstream: Response;
+    const headers = new Headers(route.openai ? { authorization: `Bearer ${b.key}` } : { 'x-goog-api-key': b.key });
+    if (body) headers.set('content-type', request.headers.get('content-type') || 'application/json');
+    const accept = request.headers.get('accept');
+    if (accept) headers.set('accept', accept);
+    try {
+      upstream = await fetch(target, { method: request.method, headers, body: withUsage, redirect: 'manual' });
+      if (withUsage !== body && upstream.status === 400) {
+        const text = await upstream.text();
+        upstream = /stream_options|include_usage/i.test(text)
+          ? await fetch(target, { method: request.method, headers, body, redirect: 'manual' })
+          : new Response(text, { status: 400, headers: upstream.headers });
+      }
+    } catch {
+      // The request may have reached Google: don't repeat it (it could be charged twice).
+      return fail(502, 'Upstream connection failed; request was not automatically retried.', 'UNAVAILABLE', 'upstream_unreachable');
     }
-  } else if (route.metered && keyState.outOfCredit.has(b.slot)) {
-    // Only a billed request proves the credit is back: free ones (model lists, token counts) work without it.
-    ctx.waitUntil(setOutOfCredit(env, b.slot, null));
-    ctx.waitUntil(saveHealth(env, { slot: b.slot, state: 'ok', httpStatus: upstream.status, message: null, organizationId: null }));
-    ctx.waitUntil(keyAlert(env, b.slot, false, ''));
-  }
+    const errorText = upstream.ok ? null : await upstream.text();
+    if (errorText !== null) {
+      const state = classifyGemini(upstream.status, errorText);
+      if (state === 'out_of_credit' || state === 'invalid_key' || state === 'billing') {
+        const h = { slot: b.slot, state, httpStatus: upstream.status, message: errorDetails(errorText).message, organizationId: null };
+        if (state === 'out_of_credit') ctx.waitUntil(setOutOfCredit(env, b.slot, resumeAt(balance, b, now)));
+        ctx.waitUntil(saveHealth(env, h));
+        ctx.waitUntil(downAlert(env, b, state, geminiReason(h, b), now));
+        // A definite credit rejection is safe to retry. Never switch for rate limits or ambiguous errors.
+        if (route.metered && state === 'out_of_credit') { failovers++; continue; }
+      }
+    } else if (route.metered && keyState.outOfCredit.has(b.slot)) {
+      // Only a billed request proves the credit is back: free ones (model lists, token counts) work without it.
+      ctx.waitUntil(setOutOfCredit(env, b.slot, null));
+      ctx.waitUntil(saveHealth(env, { slot: b.slot, state: 'ok', httpStatus: upstream.status, message: null, organizationId: null }));
+      ctx.waitUntil(keyAlert(env, b.slot, false, ''));
+    }
 
-  const outHeaders = new Headers();
-  for (const name of ['content-type', 'retry-after']) {
-    const value = upstream.headers.get(name);
-    if (value) outHeaders.set(name, value);
-  }
-  outHeaders.set('cache-control', 'no-store');
-  outHeaders.set('x-gateway-backend', keyLabel(b.slot).toLowerCase());
-  let responseBody: BodyInit | null = errorText ?? upstream.body;
-  if (route.metered) {
-    const outcome = {
-      slot: b.slot, organizationId: null, status: upstream.status, errorType: errorText === null ? null : errorDetails(errorText).type,
-      failovers: 0, requestId: upstream.headers.get('x-request-id'), app, client, stream: false, completed: true,
-      usage: emptyUsage(fallbackModel),
-    };
-    // Native streamGenerateContent streams with or without alt=sse (a JSON array then): read only its edges.
-    const isStream = path.endsWith(':streamGenerateContent') || (upstream.headers.get('content-type') ?? '').includes('text/event-stream');
-    if (errorText === null && isStream && upstream.body) {
-      const upstreamBody = upstream.body;
-      ctx.waitUntil(new Promise<void>((resolve) => {
-        responseBody = meteredStream(upstreamBody, fallbackModel, (usage, completed) =>
-          resolve(record(env, now, { ...outcome, stream: true, completed }, usage)), route.openai ? openaiSse : geminiSse);
-      }));
-    } else {
-      if (errorText === null) responseBody = await upstream.text();
-      const usage = errorText !== null ? emptyUsage(fallbackModel)
-        : route.openai ? openaiUsageFromJson(responseBody as string, fallbackModel) : geminiUsageFromJson(responseBody as string, fallbackModel);
-      ctx.waitUntil(record(env, now, outcome, usage));
+    const outHeaders = new Headers();
+    for (const name of ['content-type', 'retry-after']) {
+      const value = upstream.headers.get(name);
+      if (value) outHeaders.set(name, value);
     }
+    outHeaders.set('cache-control', 'no-store');
+    outHeaders.set('x-gateway-backend', keyLabel(b.slot).toLowerCase().replace(' ', '-'));
+    let responseBody: BodyInit | null = errorText ?? upstream.body;
+    if (route.metered) {
+      const outcome = {
+        slot: b.slot, organizationId: null, status: upstream.status, errorType: errorText === null ? null : errorDetails(errorText).type,
+        failovers, requestId: upstream.headers.get('x-request-id'), app, client, stream: false, completed: true,
+        usage: emptyUsage(fallbackModel),
+      };
+      // Native streamGenerateContent streams with or without alt=sse (a JSON array then): read only its edges.
+      const isStream = path.endsWith(':streamGenerateContent') || (upstream.headers.get('content-type') ?? '').includes('text/event-stream');
+      if (errorText === null && isStream && upstream.body) {
+        const upstreamBody = upstream.body;
+        ctx.waitUntil(new Promise<void>((resolve) => {
+          responseBody = meteredStream(upstreamBody, fallbackModel, (usage, completed) =>
+            resolve(record(env, now, { ...outcome, stream: true, completed }, usage)), route.openai ? openaiSse : geminiSse);
+        }));
+      } else {
+        if (errorText === null) responseBody = await upstream.text();
+        const usage = errorText !== null ? emptyUsage(fallbackModel)
+          : route.openai ? openaiUsageFromJson(responseBody as string, fallbackModel) : geminiUsageFromJson(responseBody as string, fallbackModel);
+        ctx.waitUntil(record(env, now, outcome, usage));
+      }
+    }
+    return new Response(responseBody, { status: upstream.status, headers: outHeaders });
   }
-  return new Response(responseBody, { status: upstream.status, headers: outHeaders });
+  return fail(429, 'Gateway stopped Gemini requests: all configured Gemini credit balances are used up. Requests resume when credit is added.',
+    'RESOURCE_EXHAUSTED', 'gemini_credit_used', { 'retry-after': '3600' });
 }

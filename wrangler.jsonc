@@ -55,6 +55,10 @@
     "GEMINI_CREDIT_SINCE": "2026-12-17",
     "GEMINI_EXTRA_CREDITS": "",
     "GEMINI_MONTHLY_CREDIT_USD": "100",
+    // Gemini 2 is a reserve with its own grants. Its current $10 is the first grant, not extra credit.
+    "GEMINI_CREDIT_SINCE_2": "2026-12-17",
+    "GEMINI_MONTHLY_CREDIT_USD_2": "10",
+    "GEMINI_EXTRA_CREDITS_2": "",
     // This Worker's address, used as the link in phone notifications.
     "PUBLIC_URL": "https://claude-multi-key-gateway.yunkangchen2017.workers.dev"
   }

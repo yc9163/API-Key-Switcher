@@ -164,13 +164,24 @@ EOF
 | [OpenAI](https://platform.openai.com/api-keys) · GPT 1 | `OPENAI_API_KEY` | `OPENAI_CREDIT_EXPIRY_DAY`、`OPENAI_MONTHLY_CREDIT_USD` |
 | OpenAI · GPT 2 | `OPENAI_API_KEY_2` | `OPENAI_CREDIT_EXPIRY_DAY_2`、`OPENAI_MONTHLY_CREDIT_USD_2` |
 | OpenAI · GPT 3 | `OPENAI_API_KEY_3` | `OPENAI_CREDIT_EXPIRY_DAY_3`、`OPENAI_MONTHLY_CREDIT_USD_3` |
-| [Google AI Studio](https://aistudio.google.com/apikey) · Gemini | `GEMINI_API_KEY` | `GEMINI_CREDIT_SINCE`、`GEMINI_MONTHLY_CREDIT_USD`、`GEMINI_EXTRA_CREDITS` |
+| [Google AI Studio](https://aistudio.google.com/apikey) · Gemini 1 | `GEMINI_API_KEY` | `GEMINI_CREDIT_SINCE`、`GEMINI_MONTHLY_CREDIT_USD`、`GEMINI_EXTRA_CREDITS` |
+| Google AI Studio · Gemini 2 | `GEMINI_API_KEY_2` | `GEMINI_CREDIT_SINCE_2`、`GEMINI_MONTHLY_CREDIT_USD_2`、`GEMINI_EXTRA_CREDITS_2` |
 
 在服务商后台选择正确的组织或项目。更换上游凭据前，先核对账单和额度期限。
 
 - Claude 在对应 Console 组织创建 API Key。若使用赠送额度，在 Billing → Promotional credits 核对 UTC 到期日。例如更换第 4 个账号时，同时核对 `ANTHROPIC_KEY_4` 和 `CREDIT_EXPIRY_DAY_4`。第 7 个账号需要扩展代码。
 - GPT 在目标组织的项目下创建 API Key，按表中 GPT 1、GPT 2 或 GPT 3 对应的名称更新。三个位置的额度和到期日独立。请确认新 Key 属于独立的额度池，同一组织的多个 Key 可能共享余额。若只打算用赠送额度，请检查 Claude 和 GPT 账号的自动充值及其他付费设置。
 - Gemini 在 AI Studio 选择对应的结算项目，确认预付或后付模式。核对余额和过期时间，防止估算与实际账单有偏差。若首笔记录之前有可用额度，可按 `100@2027-11-17, 40@2027-10-17` 这样的格式补录，避免重复计入每月额度。
+
+### 手动接入 Gemini 2
+
+在仓库根目录确认已登录正确账户，先用 `npx.cmd wrangler secret list` 查重。然后运行下面的命令，在提示后粘贴独立额度账号的 Google AI Studio 密钥。
+
+```powershell
+npx.cmd wrangler secret put GEMINI_API_KEY_2
+```
+
+Gemini 1 额度耗尽后才使用 Gemini 2。Gemini 1 再次有额度时恢复优先。两个位置分别累计，普通限流、网络错误和无效密钥不会触发切换。Gemini 2 自 2026-12-17 起每月 17 日 UTC 新增 10 美元，每笔有效一年。首笔已包含当前余额，不要再补 10 美元。看板余额是估算值，服务商实际账单可能不同。
 
 ### 手动接入 GPT 3
 

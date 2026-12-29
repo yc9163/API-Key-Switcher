@@ -209,7 +209,7 @@ print(reply.choices[0].message.content)
 | Gemini 原生 | `v1` 和 `v1beta` 下的 `streamGenerateContent`、`countTokens`、`embedContent`、`batchEmbedContents`、模型详情 | Interactions、Files、Caches、Batches、Live |
 | Gemini 兼容 | Chat 流式输出、embeddings、模型列表和详情 | Responses |
 
-- Claude 和 GPT 各自在同一家服务商的上游 Key 间切换。查询或续接已保存的 OpenAI 回复时，保留响应 ID，网关会尝试匹配原账号。Gemini 使用自己的余额。
+- Claude 和 GPT 各自在同一家服务商的上游 Key 间切换。查询或续接已保存的 OpenAI 回复时，保留响应 ID，网关会尝试匹配原账号。Gemini 1 和 Gemini 2 分别累计额度。计费请求优先使用 Gemini 1，额度用完才切换到 Gemini 2。主账号重新有额度后自动优先使用它。
 - 三家计费请求共享网关的滚动 24 小时预算，也受管理员为当前 Key 单独设置的上限约束。并发、未结算的后台任务或数据库配额耗尽都可能让估算值偏离实际费用。跑大批量任务前请联系管理员。
 - [按 Key 查看用量](https://claude-multi-key-gateway.yunkangchen2017.workers.dev/?days=7&by=client)。也可以加 `x-gateway-app` 请求头区分项目，例如在 `Anthropic(...)` 或 `OpenAI(...)` 中增加 `default_headers={"x-gateway-app": "demo"}`。项目标签只用于统计。公开看板能看到 Key 名称、标签、模型和用量，避免使用姓名、邮箱或机密内容。
 

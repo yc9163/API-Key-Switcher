@@ -185,7 +185,7 @@ export function plausibleGemini(t: GeminiTable | null): t is GeminiTable {
 /** Keeps this instance's Gemini price table current. Only runs when a Gemini key is configured. */
 export async function maybeUpdateGeminiPrices(env: Env, now: number): Promise<void> {
   const db = env.USAGE_DB;
-  if (!db || !env.GEMINI_API_KEY?.trim() || now < nextPriceCheck) return;
+  if (!db || !(env.GEMINI_API_KEY?.trim() || env.GEMINI_API_KEY_2?.trim()) || now < nextPriceCheck) return;
   nextPriceCheck = now + PRICE_RELOAD_MS;
   try {
     const row = await db.prepare(`SELECT value FROM settings WHERE name = 'gemini_prices'`).first<{ value: string }>();

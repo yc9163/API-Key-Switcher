@@ -167,7 +167,7 @@ $ledger = New-Object System.Collections.Generic.List[object]
 function Get-GatewaySlotLabel([int]$slot) {
   # Match the dashboard even for historical slots no longer returned by /gateway/status.
   if ([int]$slot -ge 100 -and [int]$slot -lt 200) { "GPT $([int]$slot - 100 + 1)" }
-  elseif ([int]$slot -eq 200) { 'Gemini' }
+  elseif ($slot -in 200,201) { "Gemini $($slot - 199)" }
   else { "Claude $slot" }
 }
 foreach ($slot in $slots) {

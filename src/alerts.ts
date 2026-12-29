@@ -2,7 +2,7 @@
  * 24-hour spending cap. Each change is sent once: alert_state records the last state notified, and only the
  * instance whose conditional write succeeds sends. Everything here is best effort and never blocks a request. */
 import {
-  backends, cycleStart, GEMINI_SLOT, isOpenAISlot, keyLabel, monthlyCredit, openaiBackends, spendCap, utcDay,
+  backends, cycleStart, isGeminiSlot, isOpenAISlot, keyLabel, monthlyCredit, openaiBackends, spendCap, utcDay,
   type Backend, type Env, type HealthState,
 } from './shared';
 
@@ -67,16 +67,19 @@ export async function keyAlert(env: Env, slot: number, down: boolean, reason: st
           .bind(`key:${slot}`, now).run();
     if (!changed.meta.changes) return;
     const name = keyLabel(slot);
-    if (isOpenAISlot(slot) || slot === GEMINI_SLOT) {
-      // The GPT keys stand in for each other; Gemini has no stand-in. Claude is never affected.
-      const family = isOpenAISlot(slot) ? 'GPT' : 'Gemini';
-      let usable = 0;
-      let total = 1;
-      if (isOpenAISlot(slot)) {
-        total = openaiBackends(env, Date.now()).length;
-        const gptDown = await db.prepare(`SELECT COUNT(*) AS n FROM alert_state WHERE name LIKE 'key:1__' AND value = 'down'`).first<{ n: number }>();
-        usable = Math.max(0, total - (gptDown?.n ?? 0));
-      }
+    if (isGeminiSlot(slot)) {
+      await notify(env, {
+        title: down ? `${name} 不可用` : `${name} 恢复正常`,
+        message: `${name}: ${reason || '恢复正常'}`,
+        priority: down ? 'high' : 'default', tags: [down ? 'rotating_light' : 'white_check_mark'],
+      });
+      return;
+    }
+    if (isOpenAISlot(slot)) {
+      const family = 'GPT';
+      const total = openaiBackends(env, Date.now()).length;
+      const gptDown = await db.prepare(`SELECT COUNT(*) AS n FROM alert_state WHERE name LIKE 'key:1__' AND value = 'down'`).first<{ n: number }>();
+      const usable = Math.max(0, total - (gptDown?.n ?? 0));
       await notify(env, down
         ? { title: `${name} key 不可用`, message: `${name}: ${reason}\n${usable ? `${family} 请求已自动转到其他 ${family} key（还有 ${usable}/${total} 个可用）。` : `经过 gateway 的 ${family} 请求现在都会失败（Claude 不受影响）。`}`,
             priority: 'high', tags: ['rotating_light'] }
@@ -84,9 +87,8 @@ export async function keyAlert(env: Env, slot: number, down: boolean, reason: st
       return;
     }
     const total = backends(env, Date.now()).length;
-    // Claude keys only: GPT (key:100-199) and Gemini (key:200) are counted separately.
-    const row = await db.prepare(`SELECT COUNT(*) AS n FROM alert_state WHERE name LIKE 'key:%' AND name NOT LIKE 'key:1__' AND name != ?1 AND value = 'down'`)
-      .bind(`key:${GEMINI_SLOT}`).first<{ n: number }>();
+    // Claude keys only: GPT (key:100-199) and Gemini (key:200-201) are counted separately.
+    const row = await db.prepare(`SELECT COUNT(*) AS n FROM alert_state WHERE name LIKE 'key:%' AND name NOT LIKE 'key:1__' AND name NOT LIKE 'key:2__' AND value = 'down'`).first<{ n: number }>();
     const usable = Math.max(0, total - (row?.n ?? 0));
     if (down) {
       await notify(env, {
