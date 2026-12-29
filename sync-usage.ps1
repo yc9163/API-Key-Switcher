@@ -125,6 +125,7 @@ if ($new.Count -gt 0) {
 # --- Daily ledger: estimated credit used per key per UTC day -> usage\daily.csv.
 # Rebuilt from usage.csv on every run, so a record that arrives late (a long stream finishing after
 # midnight) still lands on the right day. cycle_to_date_usd restarts on each key's renewal day.
+# Adjustments recorded only in usage_daily appear on the dashboard, not in this per-request export.
 $all = @(@($existing); $new.ToArray())
 if ($all.Count -eq 0) { 'No usage recorded yet.'; return }
 $status = Invoke-RestMethod -Uri "$Base/gateway/status" -Headers $headers
@@ -165,6 +166,10 @@ $slots = @(@($status.keys | ForEach-Object { [string]$_.slot }) + @($all | ForEa
 $ledger = New-Object System.Collections.Generic.List[object]
 foreach ($slot in $slots) {
   $info = $slotInfo[$slot]
+  # Match the dashboard even for historical slots no longer returned by /gateway/status.
+  $label = if ([int]$slot -ge 100 -and [int]$slot -lt 200) { "GPT $([int]$slot - 100 + 1)" }
+           elseif ([int]$slot -eq 200) { 'Gemini' }
+           else { "Key $slot" }
   $renewDay = $null
   $orgId = ''
   if ($info) { $renewDay = $info.credit_expiry_day; $orgId = $info.organization_id }
@@ -179,7 +184,7 @@ foreach ($slot in $slots) {
     $ledger.Add([pscustomobject][ordered]@{
       date_utc = '{0:yyyy-MM-dd}' -f $day
       slot = [int]$slot
-      key = $(if ([int]$slot -eq 100) { 'GPT' } elseif ([int]$slot -eq 200) { 'Gemini' } else { "Key $slot" }) # slots 100 and 200: the GPT and Gemini keys
+      key = $label
       requests = $t.requests
       errors = $t.errors
       input_tokens = $t.input
@@ -221,7 +226,7 @@ $report = Join-Path $dir 'report.html'
 # --- Short console summary; the dashboard has the full picture.
 $d = $raw | ConvertFrom-Json
 ''
-foreach ($k in ($d.keys | Sort-Object { if ($null -eq $_.priority) { 999 } else { $_.priority } })) { # GPT (no priority) last
+foreach ($k in ($d.keys | Sort-Object { if ($null -eq $_.priority) { 999 } else { $_.priority } })) {
   $state = 'standby'
   if ($k.outOfCreditUntil) { $state = "OUT OF CREDIT until $($k.outOfCreditUntil.Substring(0, 10))" }
   elseif ($k.health -and $k.health.state -ne 'ok') { $state = "CHECK FAILED: $($k.health.state)" }

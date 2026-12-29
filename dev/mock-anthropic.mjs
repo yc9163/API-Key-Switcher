@@ -10,8 +10,9 @@
 // OpenAI side, under /openai (OPENAI_UPSTREAM_ORIGIN=http://127.0.0.1:8798/openai), by Authorization: Bearer:
 //   sk-openai-good    chat completions, responses (streaming too) and embeddings; 429 credit_balance_exhausted
 //                     while state.gptBroke is true
-//   sk-openai-two     a second OpenAI organization: the same, out of credit while state.gpt2Broke is true. A stored
-//                     response (previous_response_id, GET /v1/responses/{id}) is only found with the key that made it
+//   sk-openai-two     a second OpenAI organization, out of credit while state.gpt2Broke is true
+//   sk-openai-three   a third OpenAI organization, out of credit while state.gpt3Broke is true
+//   A stored response (previous_response_id, GET /v1/responses/{id}) is only found with the key that made it.
 // Gemini side, under /gemini (GEMINI_UPSTREAM_ORIGIN=http://127.0.0.1:8798/gemini), by x-goog-api-key (native) or
 // Authorization: Bearer (OpenAI-compatible):
 //   gem-good          generateContent, streamGenerateContent (alt=sse and JSON array), countTokens, embedContent,
@@ -19,14 +20,22 @@
 // Controls:
 //   POST /__toggle {"broke":false,"overloaded":true,"extraModel":true,"gptBroke":true,"geminiBroke":true}   change behaviour
 //                    (sk-good-* answer 529 when overloaded)
+//   POST /__toggle {"gptBackgroundImmediate":true}   non-streaming background responses complete on creation
 //   GET  /__hits     requests received since the last call (key, path, max_tokens)
 //   POST /__ntfy     where the gateway sends phone notifications (NTFY_SERVER=http://127.0.0.1:8798/__ntfy)
 //   GET  /__ntfy     notifications received since the last call
 import http from 'node:http';
 
 const PORT = Number(process.env.MOCK_PORT || 8798);
-const state = { broke: true, overloaded: false, extraModel: false, gptBroke: false, gpt2Broke: false, geminiBroke: false };
+const state = { broke: true, overloaded: false, extraModel: false, gptBroke: false, gpt2Broke: false, gpt3Broke: false,
+  gptBackgroundImmediate: false, geminiBroke: false };
+const openaiAccounts = new Map([
+  ['sk-openai-good', { org: 'user-mockorganization', flag: 'gptBroke' }],
+  ['sk-openai-two', { org: 'user-mocksecond', flag: 'gpt2Broke' }],
+  ['sk-openai-three', { org: 'user-mockthird', flag: 'gpt3Broke' }],
+]);
 const responseOwner = new Map(); // response id -> the OpenAI key that created it
+let responseId = Date.now(); // Local D1 can outlive the mock process, and /__hits resets the hit counter.
 
 // OpenAI usage objects as the real API returns them: Responses (with 30-minute and 12-hour cache writes) and Chat.
 const RESPONSES_USAGE = { input_tokens: 12000, input_tokens_details: { cached_tokens: 4000, cache_write_tokens: 7000,
@@ -41,11 +50,12 @@ function openai(req, res, url, request, json) {
   const path = url.pathname.slice('/openai'.length);
   hits.push({ key, path: `/openai${path}`, maxTokens: request.max_output_tokens ?? request.max_completion_tokens ?? null,
     streamOptions: request.stream_options ?? null });
-  const headers = { 'openai-organization': key === 'sk-openai-two' ? 'user-mocksecond' : 'user-mockorganization', 'x-request-id': `req_oa_${hits.length}`,
+  const account = openaiAccounts.get(key);
+  const headers = { 'openai-organization': account?.org ?? 'unknown', 'x-request-id': `req_oa_${hits.length}`,
     'x-ratelimit-limit-requests': '5000', 'x-ratelimit-limit-tokens': '4000000' };
   const fail = (status, type, code, message) => json(status, { error: { message, type, param: null, code } }, headers);
-  if (key !== 'sk-openai-good' && key !== 'sk-openai-two') return fail(401, 'invalid_request_error', 'invalid_api_key', 'Incorrect API key provided.');
-  const broke = key === 'sk-openai-two' ? state.gpt2Broke : state.gptBroke;
+  if (!account) return fail(401, 'invalid_request_error', 'invalid_api_key', 'Incorrect API key provided.');
+  const broke = state[account.flag];
   const prev = request.previous_response_id;
   if (prev && responseOwner.has(prev) && responseOwner.get(prev) !== key) {
     return fail(404, 'invalid_request_error', 'previous_response_not_found', `Previous response with id '${prev}' not found.`);
@@ -76,14 +86,15 @@ function openai(req, res, url, request, json) {
   if (path === '/v1/responses') {
     // A long reply: response.completed repeats it, so its line is longer than the tail the gateway keeps.
     const text = 'All work and no play. '.repeat(request.stream ? 1500 : 2);
-    const id = `resp_mock_${hits.length}`;
+    const id = `resp_mock_${++responseId}`;
     responseOwner.set(id, key);
     const response = (status, usage) => ({ id, object: 'response', status, model: `${model}-2026-09-30`,
       output: status === 'completed' ? [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }] : [],
       service_tier: tier, tools: [], usage, metadata: {}, background: !!request.background });
     if (request.background) {
-      backgroundResponses.set(id, { response, polls: 0 });
-      if (!request.stream) return json(200, response('queued', null), headers);
+      const immediate = state.gptBackgroundImmediate && !request.stream;
+      backgroundResponses.set(id, { response, polls: immediate ? 1 : 0 });
+      if (!request.stream && !immediate) return json(200, response('queued', null), headers);
     }
     if (!request.stream) return json(200, response('completed', RESPONSES_USAGE), headers);
     res.writeHead(200, { ...headers, 'content-type': 'text/event-stream' });

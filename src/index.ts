@@ -1,7 +1,7 @@
 /** Minimal Anthropic API gateway that pools several Anthropic Console API keys.
  * Native Anthropic protocol only (including SSE streaming): POST /v1/messages,
  * POST /v1/messages/count_tokens, GET /v1/models and GET /v1/models/{id}.
- * An OpenAI key, if configured, is served separately in OpenAI's own format under /openai/v1/... (src/openai.ts), and a
+ * OpenAI keys, if configured, are served separately in OpenAI's own format under /openai/v1/... (src/openai.ts), and a
  * Gemini key in Google's formats under /gemini/... (src/gemini.ts).
  * GET /gateway/status reports each key slot's priority, credit expiry, health and organization;
  * GET /gateway/usage pages through the per-request token usage recorded in D1; callers may label requests

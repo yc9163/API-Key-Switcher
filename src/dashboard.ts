@@ -51,7 +51,7 @@ export async function maybeCheckKeys(env: Env, now: number): Promise<void> {
 }
 
 /** Sends every Claude key a zero-output request (max_tokens: 0 bills a few input tokens and generates nothing) so a
- * key that is revoked, out of credit or otherwise broken shows up even while it is on standby; the GPT key gets a
+ * key that is revoked, out of credit or otherwise broken shows up even while it is on standby; each GPT key gets a
  * one-token embedding request instead. */
 export async function checkKeys(env: Env, now: number): Promise<void> {
   const db = env.USAGE_DB;

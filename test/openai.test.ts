@@ -1,15 +1,52 @@
 // Offline tests for the GPT side: usage from OpenAI responses and streams, the request tweak that makes streamed
-// Chat Completions report usage, OpenAI's pricing page and cost, and how OpenAI errors are classified.
+// Chat Completions report usage, key selection and credit cycles, pricing, and OpenAI errors.
 // Run with `npm test`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { estimateOpenAICost, openaiPriceFor, openaiPriceState, parseOpenAIPricing, plausibleOpenAI } from '../src/openai-pricing.ts';
-import { classify, errorDetails } from '../src/shared.ts';
+import { allKeys, backends, classify, creditBackAt, cycleStart, errorDetails, keyLabel, keyOrder, monthlyCredit,
+  nextRenewalAfter, openaiBackends, type Env } from '../src/shared.ts';
 import { openaiBackgroundWindow, openaiSse, openaiUsageFromJson, SseUsageScanner, watchOpenAIResponseCreated,
   withStreamUsage, type Usage } from '../src/usage.ts';
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+
+const gpt3 = { OPENAI_API_KEY_3: ' sk-openai-three ', OPENAI_CREDIT_EXPIRY_DAY_3: '18', OPENAI_MONTHLY_CREDIT_USD_3: '100' };
+
+test('GPT 3 is optional and keeps its slot, label and credit even when configured alone', () => {
+  const now = Date.parse('2026-12-29T12:00:00Z');
+  const others = {
+    OPENAI_API_KEY: 'sk-openai-good', OPENAI_CREDIT_EXPIRY_DAY: '17', OPENAI_MONTHLY_CREDIT_USD: '200',
+    OPENAI_API_KEY_2: 'sk-openai-two', OPENAI_CREDIT_EXPIRY_DAY_2: '13', OPENAI_MONTHLY_CREDIT_USD_2: '200',
+  };
+  assert.deepEqual(openaiBackends({ ...others, OPENAI_API_KEY_3: ' ' }, now).map(b => b.slot), [100, 101]);
+  assert.deepEqual(backends(gpt3, now), []);
+  const configured = allKeys(gpt3, now);
+  assert.deepEqual(configured.map(b => b.slot), [102]);
+  const [third] = configured;
+  assert.equal(third.provider, 'openai');
+  assert.equal(third.key, 'sk-openai-three');
+  assert.equal(keyLabel(third.slot), 'GPT 3');
+  assert.equal(monthlyCredit(gpt3, third), 100);
+  const env: Env = { ...others, ...gpt3 };
+  const ordered = (at: number) => keyOrder(openaiBackends(env, at), at).map(b => [b.slot, monthlyCredit(env, b)]);
+  assert.deepEqual(ordered(now), [[101, 200], [100, 200], [102, 100]]);
+  assert.deepEqual(ordered(Date.parse('2027-01-18T00:00:00Z')), [[102, 100], [101, 200], [100, 200]]);
+});
+
+test('GPT 3 renews on the 18th UTC across the year boundary', () => {
+  const now = Date.parse('2026-12-29T12:00:00Z');
+  const [third] = openaiBackends(gpt3, now);
+  assert.ok(third?.expiry);
+  assert.deepEqual(third.expiry, { day: 18, date: '2027-01-18', daysLeft: 20 });
+  assert.equal(creditBackAt(third, now), Date.parse('2027-01-18T00:00:00Z'));
+  const day = third.expiry.day;
+  assert.equal(cycleStart('2026-12-18', day), '2026-12-18');
+  assert.equal(cycleStart('2027-01-17', day), '2026-12-18');
+  assert.equal(cycleStart('2027-01-18', day), '2027-01-18');
+  assert.equal(nextRenewalAfter('2026-12-18', day), '2027-01-18');
+});
 
 const RESPONSES_USAGE = { input_tokens: 12000, input_tokens_details: { cached_tokens: 4000, cache_write_tokens: 7000,
   cache_write_tokens_details: { ttl_30m_tokens: 3000, ttl_12h_tokens: 4000 } }, output_tokens: 800,

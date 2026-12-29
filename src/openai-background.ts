@@ -1,6 +1,6 @@
 /** Reconcile OpenAI background usage without persisting request or response content. */
 import { estimateOpenAICost } from './openai-pricing';
-import { DAY_MS, OPENAI_SLOT, openaiBackends, openaiOrigin, type Env } from './shared';
+import { DAY_MS, openaiBackends, openaiOrigin, type Env } from './shared';
 import { readHealth, saveUsage, type Outcome } from './store';
 import { openaiUsage } from './usage';
 
@@ -54,7 +54,7 @@ export async function trackOpenAIBackground(env: Env, startedAt: number, id: str
         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) ON CONFLICT (id) DO NOTHING`)
       .bind(id, pending.ts, pending.client, pending.app, model, pending.organization_id, pending.request_id, pending.stream,
         window, Date.now() + POLL_INTERVAL_MS).run();
-    if (response && result.meta.changes) await settleOpenAIBackground(env, pending, response);
+    if (response && result.meta.changes) await settleOpenAIBackground(env, pending, response, outcome.slot);
   } catch {
     // Accounting is best effort.
   }
@@ -75,7 +75,7 @@ async function markUnavailable(env: Env, id: string): Promise<void> {
 }
 
 export async function settleOpenAIBackground(env: Env, pending: PendingResponse, response: OpenAIResponse | null,
-  slot = OPENAI_SLOT): Promise<void> {
+  slot: number): Promise<void> {
   if (!response || response.id !== pending.id || typeof response.status !== 'string' || !TERMINAL.has(response.status)) return;
   try {
     if (!response.usage || typeof response.usage !== 'object') {

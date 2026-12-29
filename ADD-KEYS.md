@@ -163,13 +163,26 @@ EOF
 | [Anthropic Console](https://platform.claude.com/) | `ANTHROPIC_KEY_1` 至 `ANTHROPIC_KEY_6` | `CREDIT_EXPIRY_DAY_1` 至 `CREDIT_EXPIRY_DAY_6`，共用 `MONTHLY_CREDIT_USD` |
 | [OpenAI](https://platform.openai.com/api-keys) · GPT 1 | `OPENAI_API_KEY` | `OPENAI_CREDIT_EXPIRY_DAY`、`OPENAI_MONTHLY_CREDIT_USD` |
 | OpenAI · GPT 2 | `OPENAI_API_KEY_2` | `OPENAI_CREDIT_EXPIRY_DAY_2`、`OPENAI_MONTHLY_CREDIT_USD_2` |
+| OpenAI · GPT 3 | `OPENAI_API_KEY_3` | `OPENAI_CREDIT_EXPIRY_DAY_3`、`OPENAI_MONTHLY_CREDIT_USD_3` |
 | [Google AI Studio](https://aistudio.google.com/apikey) · Gemini | `GEMINI_API_KEY` | `GEMINI_CREDIT_SINCE`、`GEMINI_MONTHLY_CREDIT_USD`、`GEMINI_EXTRA_CREDITS` |
 
 在服务商后台选择正确的组织或项目。更换上游凭据前，先核对账单和额度期限。
 
 - Claude 在对应 Console 组织创建 API Key。若使用赠送额度，在 Billing → Promotional credits 核对 UTC 到期日。例如更换第 4 个账号时，同时核对 `ANTHROPIC_KEY_4` 和 `CREDIT_EXPIRY_DAY_4`。第 7 个账号需要扩展代码。
-- GPT 在目标组织的项目下创建 API Key，按表中 GPT 1 或 GPT 2 对应的名称更新。两个账号的金额和到期日独立。若只打算用赠送额度，请检查 Claude 和 GPT 账号的自动充值及其他付费设置。
+- GPT 在目标组织的项目下创建 API Key，按表中 GPT 1、GPT 2 或 GPT 3 对应的名称更新。三个位置的额度和到期日独立。请确认新 Key 属于独立的额度池，同一组织的多个 Key 可能共享余额。若只打算用赠送额度，请检查 Claude 和 GPT 账号的自动充值及其他付费设置。
 - Gemini 在 AI Studio 选择对应的结算项目，确认预付或后付模式。核对余额和过期时间，防止估算与实际账单有偏差。若首笔记录之前有可用额度，可按 `100@2027-11-17, 40@2027-10-17` 这样的格式补录，避免重复计入每月额度。
+
+### 手动接入 GPT 3
+
+仓库已为 GPT 3 配置每月 100 美元，每月 18 日按 UTC 刷新。确认已部署支持第 3 个位置的版本，并按[命令行步骤](#cli)登录正确的 Cloudflare 账户。在项目目录先用 `npx wrangler secret list` 查重。已存在 `OPENAI_API_KEY_3` 时，再次写入会替换它。
+
+```powershell
+npx.cmd wrangler secret put OPENAI_API_KEY_3
+```
+
+出现输入提示后再粘贴 OpenAI 官方密钥，按回车。Wrangler 会发布这项变更。打开[网关看板](https://claude-multi-key-gateway.yunkangchen2017.workers.dev/)查看 **GPT 3** 的独立检查结果、额度和下次刷新日。显示 Standby 表示在等待轮到它。上游优先使用最早到期的可用额度，客户端仍用原来的网关 Key 和 `/openai/v1`。实际由第三个账号服务时，响应头为 `x-gateway-backend: gpt-3`。
+
+月额度保持为完整金额。接入前已使用的金额只补记到对应周期的 `usage_daily`，同一笔只记一次。看板显示估算用量，切换依据是上游实际响应。若服务商允许自动充值或后付费，估算余额不会阻止额外费用。
 
 ### 更新和验证
 

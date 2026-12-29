@@ -18,8 +18,8 @@
     --grid: #e1e0d9; --baseline: #c3c2b7; --border: rgba(11,11,11,0.10);
     --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a;
     --series-4: #eda100; --series-5: #e87ba4; --series-6: #008300;
-    --series-7: #6250d6; /* the GPT key */
-    --series-8: #e34948; /* the Gemini key */
+    --gpt-1: #6250d6; --gpt-2: #9f50a8; --gpt-3: #0087a0;
+    --gemini: #e34948;
     --other: #898781;
     --meter-fill: #2a78d6; --meter-track: #cde2fb;
     /* sequential blue for the heatmap, near zero receding toward the surface */
@@ -34,8 +34,8 @@
       --grid: #2c2c2a; --baseline: #383835; --border: rgba(255,255,255,0.10);
       --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
       --series-4: #c98500; --series-5: #d55181; --series-6: #008300;
-      --series-7: #9085e9;
-      --series-8: #e66767;
+      --gpt-1: #9085e9; --gpt-2: #ca7fd1; --gpt-3: #37b8cb;
+      --gemini: #e66767;
       --meter-fill: #3987e5; --meter-track: color-mix(in srgb, #3987e5 18%, #1a1a19);
       --seq-0: #232321; --seq-1: #0d366b; --seq-2: #184f95; --seq-3: #256abf; --seq-4: #3987e5; --seq-5: #86b6ef;
     }
@@ -255,13 +255,13 @@ const DATA = /*__DATA__*/null;
   const DAY = 86400000;
   const REFRESH_MS = 60000;
   const KEY_CHECK_APP = '(key check)';
-  const GPT_SLOT = 100; // the first OpenAI key's slot in the usage tables (the second is 101)
+  const ADJUSTMENT_APP = '(manual adjustment)';
+  const GPT_SLOT = 100; // first OpenAI slot in the usage tables
   const GEMINI_SLOT = 200; // the Gemini key's
-  // Names and colours follow the key: Claude keys use their slot's colour, the GPT key the seventh.
+  // Keep each key's label and colour stable even when another key is disabled.
   const isGptSlot = (slot) => Number(slot) >= GPT_SLOT && Number(slot) < GEMINI_SLOT;
   const keyName = (slot) => (isGptSlot(slot) ? `GPT ${Number(slot) - GPT_SLOT + 1}` : Number(slot) === GEMINI_SLOT ? 'Gemini' : `Key ${slot}`);
-  // The palette has eight colours: six Claude keys, GPT 1 and Gemini. GPT 2 gets the neutral grey, but keeps its name.
-  const keyColor = (slot) => (Number(slot) === GPT_SLOT ? 'var(--series-7)' : Number(slot) === GEMINI_SLOT ? 'var(--series-8)'
+  const keyColor = (slot) => (isGptSlot(slot) ? `var(--gpt-${Number(slot) - GPT_SLOT + 1}, var(--other))` : Number(slot) === GEMINI_SLOT ? 'var(--gemini)'
     : slot >= 1 && slot <= 6 ? `var(--series-${slot})` : 'var(--other)');
   // GPT and Gemini have their own entry points; Claude keys stand in for each other, and so do the GPT keys.
   const isGpt = (k) => k.provider === 'openai' || k.provider === 'gemini';
@@ -399,7 +399,7 @@ const DATA = /*__DATA__*/null;
   const DIMS = {
     key: { label: 'Key', title: 'key', of: (r) => keyName(r[F.slot]) },
     model: { label: 'Model', title: 'model', of: (r) => r[F.model] || 'unknown' },
-    client: { label: 'Gateway key', title: 'gateway key', of: (r) => r[F.client] || KEY_CHECK_APP },
+    client: { label: 'Gateway key', title: 'gateway key', of: (r) => r[F.client] || (r[F.app] === ADJUSTMENT_APP ? ADJUSTMENT_APP : KEY_CHECK_APP) },
     app: { label: 'App', title: 'app', of: (r) => r[F.app] || 'untagged' },
   };
   const RANGES = [7, 30, 90];

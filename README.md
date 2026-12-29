@@ -92,7 +92,7 @@ if (provider === 'claude') {
 
 ## Maintainer reference
 
-The deployed Worker supports up to six Anthropic keys, two OpenAI keys and one Gemini key. Claude and GPT each use the soonest-expiring credit first within their own pool. Review provider terms before pooling or sharing access. For operational history see [HANDOVER.md](HANDOVER.md). For local mocks, tests and releases see [DEVELOPMENT.md](DEVELOPMENT.md).
+The deployed Worker supports up to six Anthropic keys, three OpenAI keys and one Gemini key. Claude and GPT each use the soonest-expiring credit first within their own pool. Review provider terms before pooling or sharing access. For operational history see [HANDOVER.md](HANDOVER.md). For local mocks, tests and releases see [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## On a new computer
 
@@ -130,17 +130,17 @@ All six slots are in use. To replace one (revoked or leaked key, another account
 
 ## GPT (OpenAI) key
 
-Up to two OpenAI API keys (two organizations' credit) can sit beside the Claude keys, with their own entry point in OpenAI's format at `https://<worker>/openai/v1`. See [Python examples](USING-THE-GATEWAY.md) and [HTTP requests](HTTP-EXAMPLES.md#gpt).
+Up to three OpenAI API keys (separate organizations) can sit beside the Claude keys, with their own entry point in OpenAI's format at `https://<worker>/openai/v1`. See [Python examples](USING-THE-GATEWAY.md) and [HTTP requests](HTTP-EXAMPLES.md#gpt).
 
-- **Set up:** `npx wrangler secret put OPENAI_API_KEY` (GPT 1) and optionally `OPENAI_API_KEY_2` (GPT 2), then set each key's `OPENAI_CREDIT_EXPIRY_DAY` / `OPENAI_CREDIT_EXPIRY_DAY_2` (day of the month its monthly credit expires, UTC) and `OPENAI_MONTHLY_CREDIT_USD` / `OPENAI_MONTHLY_CREDIT_USD_2` in `wrangler.jsonc` and deploy. Leave auto-recharge off in OpenAI's billing settings, or requests are charged to the card once the credit runs out. See [upstream key maintenance](ADD-KEYS.md#owner).
+- **Set up** each organization separately. Use `npx wrangler secret put OPENAI_API_KEY` for GPT 1, `OPENAI_API_KEY_2` for GPT 2 or `OPENAI_API_KEY_3` for GPT 3. Match the same suffix in `wrangler.jsonc` on `OPENAI_CREDIT_EXPIRY_DAY` (UTC) and `OPENAI_MONTHLY_CREDIT_USD`. Deploy changes to these settings. Only configured secrets participate. See [upstream key maintenance](ADD-KEYS.md#owner).
 - **Separate from Claude:** GPT requests only use the GPT keys, and Claude requests never go to them; nothing about `/v1/messages` changes.
-- **Two GPT keys work like the Claude keys:** the key whose credit expires soonest is used first, and a request moves to the other key when one is out of credit, rate limited, rejected or failing. A stored response belongs to the organization that created it, so a request that continues one (`previous_response_id`, `conversation`) or fetches one (`GET /responses/{id}`) goes to whichever key has it (the other answers "not found", which isn't billed). Only when every GPT key is out of credit do GPT requests fail, with OpenAI's own `429 credit_balance_exhausted`.
+- **Failover** tries the soonest-expiring available credit first. A request can move to another GPT key on an account or service error. For `previous_response_id`, `conversation` or `GET /responses/{id}` the gateway also tries the other organizations on a missing response. Estimated credit is for reporting. OpenAI enforces the actual balance. Check automatic recharge and billing settings if you want to avoid paid overages.
 - **Supported:** `POST /openai/v1/chat/completions`, `POST /openai/v1/responses` (both with streaming), `POST /openai/v1/responses/input_tokens`, `GET /openai/v1/responses/{id}`, `POST /openai/v1/embeddings`, `GET /openai/v1/models`. Images, audio, files, batches and realtime are not passed through (404).
-- **Tracking:** recorded like Claude requests (as key "GPT"), counted toward the global and any per-key spending cap, with phone alerts when the key stops working or comes back. Prices come from OpenAI's pricing page with a built-in fallback. The estimate accounts for cached input, 30-minute and 12-hour cache writes, long prompts, processing tiers, and 2-hour and 8-hour background completion windows. Data-residency uplifts are excluded.
+- **Tracking:** recorded like Claude requests (as GPT 1, GPT 2 or GPT 3), counted toward the global and any per-key spending cap, with phone alerts when the key stops working or comes back. Prices come from OpenAI's pricing page with a built-in fallback. The estimate accounts for cached input, 30-minute and 12-hour cache writes, long prompts, processing tiers, and 2-hour and 8-hour background completion windows. Data-residency uplifts are excluded.
 - **Background responses:** the dashboard shows requests awaiting usage under **Last 24 hours**. A response is settled once when a gateway retrieval or the background checker sees final usage. The checker runs on gateway traffic and dashboard refreshes, and the cost is attributed to the key and app that started the request. If final usage or pricing cannot be retrieved, the dashboard reports the cost as unavailable.
 - **Streaming Chat Completions** report usage only when asked, so the gateway adds `stream_options: {"include_usage": true}` when the caller didn't set `stream_options`: the stream then ends with one extra chunk that has empty `choices` and the usage (the official SDKs handle it).
 - **Key check:** every `KEY_CHECK_INTERVAL_MINUTES`, a one-token embedding request to `OPENAI_CHECK_MODEL` (about $0.00000002) shows on the dashboard whether the key works and has credit.
-- Responses carry `x-gateway-backend: gpt-1` or `gpt-2`.
+- Responses carry `x-gateway-backend: gpt-1`, `gpt-2` or `gpt-3`.
 
 ## Gemini key
 
@@ -227,7 +227,7 @@ To recreate the database elsewhere: `npx wrangler d1 create claude-usage`, put i
 - A key that reports "credit balance is too low" is recorded in the `key_state` table and tried last by every Worker instance until its renewal date (on renewal day itself, for an hour at a time until the new credit arrives); the record is cleared as soon as the key succeeds again. `GET /gateway/status` shows it as `out_of_credit_until`.
 - Keys that just failed with 401/402/other billing errors are tried last for 30 minutes; after a 429, for the `retry-after` time (max 10 minutes). This memory is per Worker instance and best effort.
 - `UPSTREAM_ORIGIN` (unset in production) points the gateway at the fake Anthropic API in `dev/` for local testing (see DEVELOPMENT.md).
-- Forwarded Claude responses include `x-gateway-backend: N` for slot 1–6. GPT responses identify `gpt-1` or `gpt-2` and Gemini responses identify `gemini`.
+- Forwarded Claude responses include `x-gateway-backend: N` for slot 1–6. GPT responses identify `gpt-1`, `gpt-2` or `gpt-3` and Gemini responses identify `gemini`.
 - **No credit balance feed**: Anthropic's API doesn't report remaining credit, so routing uses the configured renewal days and the "credit balance is too low" error, and the dashboard's spend figures are estimates of traffic through the gateway.
 - **No guarantee against paid usage**: if an organization has purchased credits, auto-reload, or postpaid billing enabled, requests may spend money after promotional credits run out. Configure each Console account accordingly.
 - Each provider keeps its own format: Claude only through the native Anthropic endpoints, GPT under `/openai/v1`, Gemini under `/gemini`.

@@ -1,6 +1,6 @@
-/** OpenAI passthrough for the OpenAI keys (OPENAI_API_KEY, OPENAI_API_KEY_2): OpenAI's own request format at
+/** OpenAI passthrough for the configured OpenAI keys: OpenAI's own request format at
  * /openai/v1/..., with the gateway's keys and spending cap, failover between the OpenAI keys (soonest-expiring credit
- * first), usage recorded like Claude's (slots 100 and 101) and the same dashboard and alerts.
+ * first), usage recorded like Claude's (slots 100–102) and the same dashboard and alerts.
  * It is a separate entry point, not a fallback: Claude requests never go to it. Never logs prompts, keys or replies. */
 import { downAlert, keyAlert } from './alerts';
 import { pendingOpenAIResponse, readOpenAIResponse, settleOpenAIBackground, trackOpenAIBackground } from './openai-background';
@@ -158,7 +158,7 @@ export async function handleOpenAI(request: Request, env: Env, ctx: ExecutionCon
     if (value) outHeaders.set(name, value);
   }
   outHeaders.set('cache-control', 'no-store');
-  outHeaders.set('x-gateway-backend', keyLabel(b.slot).toLowerCase().replace(' ', '-')); // gpt-1, gpt-2
+  outHeaders.set('x-gateway-backend', keyLabel(b.slot).toLowerCase().replace(' ', '-')); // gpt-1, gpt-2, gpt-3
   let responseBody: BodyInit | null = errorText ?? upstream.body;
   const contentType = upstream.headers.get('content-type') ?? '';
   const retrieve = request.method === 'GET' ? /^\/v1\/responses\/(resp_[\w-]+)$/.exec(path) : null;

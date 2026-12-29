@@ -27,15 +27,18 @@ export interface Env {
   PUBLIC_URL?: string; // This Worker's address, for links in phone notifications.
   NTFY_TOPIC?: string; // Secret ntfy.sh topic for phone notifications; unset = no notifications.
   NTFY_SERVER?: string; // ntfy server (default https://ntfy.sh).
-  // One OpenAI key, served at /openai/v1/... (its own entry point; never a fallback for Claude requests).
+  // OpenAI keys, served at /openai/v1/... (their own entry point; never a fallback for Claude requests).
   OPENAI_API_KEY?: string;
   OPENAI_CREDIT_EXPIRY_DAY?: string; // Day of the month (UTC) its monthly credit expires; "0" or unset = unknown.
   OPENAI_MONTHLY_CREDIT_USD?: string; // Credit it receives per billing cycle; "0" or unset = unknown.
   OPENAI_CHECK_MODEL?: string; // Model the key check sends a one-token embedding request to.
-  // A second OpenAI key (another organization's credit), with its own renewal day and monthly credit.
+  // Each additional OpenAI organization has its own renewal day and monthly credit.
   OPENAI_API_KEY_2?: string;
   OPENAI_CREDIT_EXPIRY_DAY_2?: string;
   OPENAI_MONTHLY_CREDIT_USD_2?: string;
+  OPENAI_API_KEY_3?: string;
+  OPENAI_CREDIT_EXPIRY_DAY_3?: string;
+  OPENAI_MONTHLY_CREDIT_USD_3?: string;
   // One Gemini key, served at /gemini/... in Google's own formats (native and OpenAI-compatible); never a fallback.
   GEMINI_API_KEY?: string;
   // Google adds GEMINI_MONTHLY_CREDIT_USD every month and each grant lasts a year, so unused credit carries over. The
@@ -54,9 +57,9 @@ export interface Backend { slot: number; key: string; expiry: Expiry | null; pro
 
 export const SLOTS = [1, 2, 3, 4, 5, 6];
 // The OpenAI keys' slot numbers in the usage tables and key state (far from the Anthropic slots, which may grow):
-// 100 for OPENAI_API_KEY, 101 for OPENAI_API_KEY_2.
+// 100 for OPENAI_API_KEY, 101 for OPENAI_API_KEY_2, 102 for OPENAI_API_KEY_3.
 export const OPENAI_SLOT = 100;
-export const OPENAI_SLOTS = [100, 101];
+export const OPENAI_SLOTS = [100, 101, 102];
 export const isOpenAISlot = (slot: number): boolean => slot >= 100 && slot < 200;
 export const GEMINI_SLOT = 200;
 export const ANTHROPIC_ORIGIN = 'https://api.anthropic.com';
@@ -168,11 +171,14 @@ export function backends(env: Env, now: number): Backend[] {
     .filter(({ key }) => key.length > 0);
 }
 
-/** The configured OpenAI keys (GPT 1, GPT 2). Kept out of backends(): Claude requests never fail over to them. */
+// Keep slot numbers stable when a key is missing. The first key predates numbered bindings.
+const openaiSuffix = (slot: number) => slot === OPENAI_SLOT ? '' : `_${slot - OPENAI_SLOT + 1}`;
+
+/** The configured OpenAI keys. Kept out of backends(): Claude requests never fail over to them. */
 export function openaiBackends(env: Env, now: number): Backend[] {
   const vars = env as unknown as Record<string, string | undefined>;
-  return OPENAI_SLOTS.map((slot, i) => {
-    const suffix = i ? `_${i + 1}` : '';
+  return OPENAI_SLOTS.map((slot) => {
+    const suffix = openaiSuffix(slot);
     return { slot, key: String(vars[`OPENAI_API_KEY${suffix}`] ?? '').trim(), provider: 'openai' as const,
       expiry: nextExpiry(Number(vars[`OPENAI_CREDIT_EXPIRY_DAY${suffix}`] ?? 0), now) };
   }).filter(({ key }) => key.length > 0);
@@ -196,10 +202,14 @@ export function allKeys(env: Env, now: number): Backend[] {
 }
 
 /** Credit a key receives per billing cycle (0 = not set). */
-export const monthlyCredit = (env: Env, b: Backend): number =>
-  b.provider === 'openai' ? Math.max(0, Number(b.slot === OPENAI_SLOT ? env.OPENAI_MONTHLY_CREDIT_USD : env.OPENAI_MONTHLY_CREDIT_USD_2) || 0)
-  : b.provider === 'gemini' ? Math.max(0, Number(env.GEMINI_MONTHLY_CREDIT_USD) || 0)
-  : Number(env.MONTHLY_CREDIT_USD) || 200;
+export function monthlyCredit(env: Env, b: Backend): number {
+  if (b.provider === 'openai') {
+    const vars = env as unknown as Record<string, string | undefined>;
+    return Math.max(0, Number(vars[`OPENAI_MONTHLY_CREDIT_USD${openaiSuffix(b.slot)}`]) || 0);
+  }
+  if (b.provider === 'gemini') return Math.max(0, Number(env.GEMINI_MONTHLY_CREDIT_USD) || 0);
+  return Number(env.MONTHLY_CREDIT_USD) || 200;
+}
 
 // Best effort, per Worker isolate: slot -> time (ms epoch) until which a recently failed key is tried last.
 export const cooldownUntil = new Map<number, number>();
