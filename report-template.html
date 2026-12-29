@@ -342,7 +342,7 @@ const DATA = /*__DATA__*/null;
     if (h && HEALTH[h.state]) return { kind: HEALTH[h.state][0], label: HEALTH[h.state][1] + (HEALTH[h.state][0] === 'critical' ? code : '') };
     if (k.keyStatus !== undefined && k.keyStatus !== 200) return { kind: 'critical', label: `Key error (${k.keyStatus})` };
     if (k.coolingDown) return { kind: 'warning', label: 'Rate limited, paused' };
-    if (k.provider === 'gemini') return k.priority > 1 ? { kind: 'neutral', label: 'Standby' } : { kind: 'good', label: 'Ready for Gemini' };
+    if (k.provider === 'gemini') return k.priority > 1 ? { kind: 'neutral', label: 'Standby' } : { kind: 'good', label: 'In use' };
     if (k.priority === 1) return { kind: 'good', label: 'In use' };
     return { kind: 'neutral', label: `Standby (#${k.priority})` };
   }
