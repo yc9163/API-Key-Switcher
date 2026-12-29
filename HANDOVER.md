@@ -153,7 +153,7 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - **Renewal days and the $200 are settings, not looked up.** No Anthropic API exposes credit balances or expiry dates.
   The Admin API needs an Admin key, which individual organizations can't create, and the cost report returned 401 on
   all six keys. Verified on 2026-11-04; don't spend time on it again. The gateway does use every API it can get: prices
-  (pricing page), models, rate limits and tier (response headers), and Anthropic's status page.
+  (pricing page), models, rate limits (response headers, kept in `key_health`), and Anthropic's status page.
 - **No cron.** The account's 5 free cron slots are used by other Workers, so key checks, price updates and model
   discovery run when gateway traffic or the dashboard triggers them. Workers Paid would allow a cron trigger.
 - **Key checks hourly.** The owner said hourly, or even two or three times a day, is enough. A real request that hits a
@@ -163,7 +163,10 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - **Shared spending cap.** The owner raised it from $100 to $250 on 2026-12-16. It uses estimated spend for the current UTC hour and the previous 23 hours.
 - **A key that Anthropic says is out of credit shows a full meter**, with a note that some credit was used outside the
   gateway (owner's request), even when the gateway's own estimate is lower.
-- **The dashboard shows projected unused credit as an overall estimate.** Each key row shows cycle spend and its renewal date.
+- **The dashboard shows projected unused credit as an overall estimate.** Each Claude and GPT row shows cycle spend and its renewal date.
+- **One dashboard block per company (owner's choice, 2026-12-29).** Gemini credit adds up instead of resetting, so its block has its
+  own columns (Balance, Next credit, Expires first) and explains them. The tier and RPM under each Claude key were removed at the
+  owner's request; the limits are still recorded in `key_health`.
 - **Per-key budgets are optional.** Use `APP_DAILY_SPEND_CAP_USD_<NAME>` for an app. `GATEWAY_USAGE_READERS` includes `local` for Windows sync. A dedicated `GATEWAY_READ_KEY` can also read usage and status.
 - **GPT background usage is settled once**, using the original caller metadata. The dashboard shows pending and unavailable costs, estimated available credit, and provider base prices. Migration `0008` adds the background response table and the index for app budgets.
 - **UTC days everywhere**, matching the Console and when credit expires.
@@ -251,3 +254,4 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - **2026-12-21** Added instructions for scoped Worker access, gateway key handoff and three-provider examples. Documentation only.
 - **2026-12-29** Deployed support for GPT 3. The $27 opening spend was recorded and verified once in `usage_daily` (day `2026-12-18`, slot `102`, empty client, app `(manual adjustment)`, model `(used before the gateway)`). Do not reapply it when entering or replacing the secret. This leaves $73 before new calls. It drops out of the cycle total on 2027-01-18 UTC and creates no request or hourly spend. The monthly grant stays at $100. The owner enters `OPENAI_API_KEY_3` privately, which activates the slot.
 - **2026-12-29** Added Gemini 2 for manual secret entry. Slot 200 stays first until its credit runs out, then slot 201 serves billed requests. The original usage remains on slot 200.
+- **2026-12-29** Dashboard keys split into Claude, GPT and Gemini blocks, with the Gemini credit rules explained on the page. Removed the tier and RPM line.

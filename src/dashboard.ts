@@ -148,19 +148,6 @@ interface DailyRow {
   output_tokens: number; cache_creation_input_tokens: number; cache_read_input_tokens: number; est_cost_usd: number;
 }
 
-// Messages API requests-per-minute for the 5.5 models by usage tier, with each tier's monthly spend cap
-// (platform.claude.com/docs/en/api/rate-limits): names an organization's tier from its rate-limit headers.
-const TIERS_55 = [
-  { name: 'Start', rpm: 4_000, spendCapUsd: 500 },
-  { name: 'Build', rpm: 10_000, spendCapUsd: 1_000 },
-  { name: 'Scale', rpm: 13_000, spendCapUsd: 200_000 },
-];
-function tierOf(model: string, rpm: number | null): { name: string; spendCapUsd: number | null } | null {
-  if (!rpm || !/^claude-(opus|sonnet|haiku)-5-5/.test(model)) return null;
-  const tier = TIERS_55.find((t) => t.rpm === rpm);
-  return tier ? { name: tier.name, spendCapUsd: tier.spendCapUsd } : { name: rpm < 4_000 ? 'Evaluation' : 'Custom', spendCapUsd: null };
-}
-
 /** Each key's current credit-cycle start (for Anthropic's cost report): its renewal day, else the last 30 days. */
 export const cycleStartFor = (now: number) => (b: Backend): string =>
   b.expiry ? cycleStart(utcDay(now), b.expiry.day) : utcDay(now - 30 * DAY_MS);
@@ -189,7 +176,6 @@ export async function dashboardData(env: Env, now: number) {
   const gptOrder = keyOrder(openaiBackends(env, now), now).map((b) => b.slot); // GPT keys have their own
   const sum = (filter: (r: DailyRow) => boolean) => rows.filter(filter).reduce((a, r) => a + r.est_cost_usd, 0);
 
-  const checkModel = env.HEALTH_CHECK_MODEL || 'claude-opus-5-5';
   const status = await anthropicStatus(now);
   // Gemini credit carries over (each monthly grant lasts a year): its row shows the balance, not a monthly cycle.
   const gems = keys.filter((b) => b.provider === 'gemini');
@@ -224,9 +210,6 @@ export async function dashboardData(env: Env, now: number) {
       coolingDown: false,
       health: h ? { state: h.state, httpStatus: h.http_status, message: h.message, checkedAt: h.checked_at } : null,
       orgId: h?.organization_id?.slice(0, 8) ?? null, // enough to tell organizations apart on a public page
-      // From the key check's response headers: this organization's limits for HEALTH_CHECK_MODEL, and its tier.
-      limits: h?.rpm && b.provider === 'anthropic' ? { model: checkModel, rpm: h.rpm, itpm: h.itpm, otpm: h.otpm } : null,
-      tier: b.provider === 'anthropic' ? tierOf(checkModel, h?.rpm ?? null) : null,
       // Anthropic's own figure for this cycle, only if the cost report ever accepts this key (normally Admin-only).
       exactCycleCost: start && discovery.costReport[b.slot]?.since === start ? discovery.costReport[b.slot].cycleCostUsd : null,
     };

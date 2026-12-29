@@ -131,11 +131,17 @@
   a.pill:hover { background: var(--surface-2); }
   .badge { font-size: 11px; font-weight: 600; color: var(--text-primary); background: var(--surface-2); border-radius: 4px; padding: 1px 5px; margin-left: 6px; }
   .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; color: var(--text-secondary); }
-  /* Keys: one row per key on wide screens, a small card per key on phones */
+  /* Keys: one block per company, with one row per key on wide screens and a small card per key on phones */
+  .keyblocks { display: grid; gap: 12px; }
   .keylist { padding: 6px 20px; }
+  .kintro { padding: 10px 0 8px; }
+  .kintro ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-secondary); font-size: 13px; display: grid; gap: 2px; }
+  .kintro li strong { color: var(--text-primary); font-weight: 600; }
   .krow { display: grid; grid-template-columns: minmax(150px, 1.1fr) minmax(170px, 1.5fr) minmax(110px, 0.9fr) minmax(70px, 0.6fr) minmax(120px, 1fr);
           gap: 4px 16px; align-items: center; padding: 11px 0; border-bottom: 1px solid var(--grid); font-size: 13px; }
   .krow:last-child { border-bottom: 0; }
+  /* Gemini's three credit columns share the space of the other blocks' two, so the outer columns line up. */
+  .kgem { grid-column: span 2; display: grid; grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.35fr) minmax(0, 1fr); gap: 4px 16px; align-items: center; }
   .krow.khead { color: var(--text-secondary); font-weight: 600; font-size: 12px; padding: 8px 0; border-bottom-color: var(--baseline); }
   .krow .num { text-align: right; font-variant-numeric: tabular-nums; }
   .kname { display: flex; flex-direction: column; gap: 3px; }
@@ -144,10 +150,12 @@
   .kused .amount { font-weight: 600; font-variant-numeric: tabular-nums; }
   .kused .meter { margin: 5px 0 0; }
   .kmsg { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
-  @media (max-width: 760px) {
+  @media (max-width: 780px) {
     .keylist { padding: 4px 14px; }
     .krow.khead { display: none; }
-    .krow { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; }
+    .krow { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; align-items: start; }
+    .krow:has(.kgem) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kgem { display: contents; }
     .krow .kname, .krow .kused { grid-column: 1 / -1; }
     .krow [data-label]::before { content: attr(data-label); display: block; color: var(--text-muted); font-size: 11px; font-weight: 400; }
     .krow .num { text-align: left; }
@@ -184,11 +192,11 @@
 
   <section aria-labelledby="credit-title">
     <div>
-      <h2 id="credit-title">This credit cycle</h2>
-      <p class="sub" id="credit-sub">Requests use the key whose credit expires soonest until it runs out or fails.</p>
+      <h2 id="credit-title">Credit</h2>
+      <p class="sub" id="credit-sub"></p>
     </div>
     <div class="kpis" id="credit-kpis"></div>
-    <div class="card keylist" id="keys" aria-label="Keys"></div>
+    <div class="keyblocks" id="keys"></div>
   </section>
 
   <section aria-labelledby="usage-title">
@@ -680,10 +688,7 @@ const DATA = /*__DATA__*/null;
       capTile,
     );
     const every = D.checkIntervalMinutes || 60;
-    $('credit-sub').textContent = 'Claude requests use the key whose credit expires soonest until it runs out or fails' +
-      (D.keys.some((k) => k.provider === 'openai') ? '; GPT requests (/openai/v1) use the GPT keys the same way' : '') +
-      (D.keys.some((k) => k.provider === 'gemini') ? '; Gemini requests (/gemini) use the first funded account in order and pause when credit runs out' : '') + '. ' +
-      `Keys are checked automatically about every ${every % 60 ? `${every} minutes` : every === 60 ? 'hour' : `${every / 60} hours`} ` +
+    $('credit-sub').textContent = `Keys are checked automatically about every ${every % 60 ? `${every} minutes` : every === 60 ? 'hour' : `${every / 60} hours`} ` +
       '(when the gateway is used or this page is open), and right away when a request runs into a problem.';
     // Whether Anthropic's cost report (exact spend) accepts the keys; it normally needs an Admin API key.
     const cr = D.costReport || {};
@@ -707,58 +712,91 @@ const DATA = /*__DATA__*/null;
       ? 'Phone alerts are on (ntfy): keys that stop working or come back, and the spending cap.'
       : 'Phone alerts are off.';
 
-    // One row per key (a small card on phones).
-    const head = el('div', { class: 'krow khead', 'aria-hidden': 'true' },
-      el('div', {}, 'Key'), el('div', {}, 'Used this cycle'), el('div', {}, 'Renews'),
-      el('div', { class: 'num' }, 'Today'), el('div', {}, 'Last check'));
-    $('keys').replaceChildren(head, ...[...D.keys].sort((a, b) => a.slot - b.slot).map((k) => {
-      const st = statuses.get(k.slot);
-      // Out of credit: the meter is full whatever the gateway's own estimate says, because the rest of the credit
-      // was spent outside the gateway (other API keys or apps in the same organization).
-      const empty = isOutOfCredit(k);
-      const spent = spentOf(k);
-      const used = empty ? Math.max(k.credit, spent) : spent;
-      const outside = empty ? k.credit - k.cycleToDate : 0;
-      const width = k.credit ? Math.min(100, (used / k.credit) * 100) : 0;
-      const who = providerName(k);
-      let message = null;
-      const gc = k.geminiCredit;
-      if (empty && !usedUpHere(k)) {
-        // Only the unexpected case gets a note; running out through the gateway just shows the meter full.
-        message = gc ? `${who} says the Gemini credit is used up, though the gateway's balance still shows ${usd(gc.balance)}: it may have been used outside the gateway.`
-          : `${who} says this key's credit is used up, but only ${usd(k.cycleToDate)} of it went through the gateway: about ${usd(outside)} was used outside it (another app or person with this key or organization).`;
-      } else if (empty) {
-        message = null;
-      } else if (k.health && k.health.state !== 'ok' && k.health.message) {
-        message = `${who}: ${k.health.message}`;
-      } else if (!k.credit) {
-        message = `Monthly credit amount not set (${k.provider === 'gemini' ? 'GEMINI_MONTHLY_CREDIT_USD' : k.slot > GPT_SLOT ? `OPENAI_MONTHLY_CREDIT_USD_${k.slot - GPT_SLOT + 1}` : 'OPENAI_MONTHLY_CREDIT_USD'} in wrangler.jsonc): spend is shown without a meter.`;
-      } else if (gc && gc.soonestExpiry && parseDay(gc.soonestExpiry.date) - parseDay(D.todayUtc) < 60 * DAY) {
-        // Gemini credit carries over for a year; mention it only when some of it is about to expire.
-        message = `${usd(gc.soonestExpiry.amount)} of the Gemini credit expires on ${fmtDay(parseDay(gc.soonestExpiry.date))}.`;
-      }
-      const checkText = k.health
-        ? `${k.health.state === 'ok' ? 'OK' : (HEALTH[k.health.state] || ['', k.health.state])[1]} · ${ago(k.health.checkedAt)}`
-        : 'not checked yet';
-      return el('div', { class: 'krow' },
-        el('div', { class: 'kname' },
-          el('div', { class: 'kline' }, swatch(keyColor(k.slot)), keyName(k.slot), pill(st.kind, st.label)),
-          el('div', { class: 'org', title: k.limits ? `Rate limits for ${k.limits.model}: ${k.limits.rpm.toLocaleString('en-US')} requests, ${compact(k.limits.itpm || 0)} input tokens and ${compact(k.limits.otpm || 0)} output tokens per minute` +
-            (k.tier && k.tier.spendCapUsd ? `; ${k.tier.name} tier monthly spend cap ${usd(k.tier.spendCapUsd)}` : '') : null },
-            [k.orgId ? `org ${k.orgId}…` : null, k.tier ? `${k.tier.name} tier` : null,
-             k.limits ? `${k.limits.rpm.toLocaleString('en-US')} RPM` : null].filter(Boolean).join(' · '))),
-        // Gemini: just the balance (its credit carries over, so a meter against one month means little).
-        gc ? el('div', { class: 'kused', 'data-label': 'Balance' },
-          el('div', {}, el('span', { class: 'amount' }, usd(Math.max(0, gc.balance))), el('span', { class: 'muted' }, ' balance')))
-        : el('div', { class: 'kused', 'data-label': 'Used this cycle' },
+    // One block per company, with one row per key (a small card on phones). Claude and GPT credit resets on a renewal
+    // date; Gemini credit is a running balance, so its block has its own columns and explains them.
+    const code = (text) => el('code', {}, text);
+    const RESETS = 'The key whose credit expires soonest is used first, then the next one when it runs out or fails. Credit resets on the renewal date, and whatever is left then expires.';
+    const blocks = [['anthropic', 'Claude', [RESETS]], ['openai', 'GPT', ['Requests to ', code('/openai/v1'), '. ', RESETS]],
+      ['gemini', 'Gemini', ['Requests to ', code('/gemini'), '. This credit is a running balance: it adds up and does not reset every month.']]];
+    $('keys').replaceChildren(...blocks.map(([provider, family, intro]) => {
+      const keys = D.keys.filter((k) => (k.provider || 'anthropic') === provider).sort((a, b) => a.slot - b.slot);
+      if (!keys.length) return null;
+      const gemini = provider === 'gemini';
+      return el('div', { class: 'card keylist', role: 'group', 'aria-labelledby': `keys-${provider}` },
+        el('div', { class: 'kintro' },
+          el('h3', { id: `keys-${provider}` }, `${family} `, el('span', { class: 'muted' }, `· ${providerName(keys[0])}`)),
+          el('p', { class: 'sub' }, intro), gemini ? geminiRules(keys) : null),
+        el('div', { class: 'krow khead', 'aria-hidden': 'true' }, el('div', {}, 'Key'),
+          gemini ? el('div', { class: 'kgem' }, el('div', {}, 'Balance'), el('div', {}, 'Next credit'), el('div', {}, 'Expires first'))
+            : [el('div', {}, 'Used this cycle'), el('div', {}, 'Renews')],
+          el('div', { class: 'num' }, 'Today'), el('div', {}, 'Last check')),
+        keys.map((k) => keyRow(k, statuses.get(k.slot))));
+    }).filter(Boolean));
+  }
+
+  // What each Gemini column means, which key pays, and what happens at $0.
+  function geminiRules(keys) {
+    const [first, second] = keys.map((k) => keyName(k.slot));
+    const rule = (name, text) => el('li', {}, el('strong', {}, `${name}: `), text);
+    return el('ul', {},
+      rule('Balance', 'credit left now. It is the gateway\'s own estimate, because Google does not report it.'),
+      rule('Next credit', 'added on top of the balance once a month. Unused credit carries over.'),
+      rule('Expires first', 'each month\'s credit lasts one year. This is the part that expires soonest, and it is spent first.'),
+      second ? rule('Order', `${first} is used whenever it has credit. ${second} takes over only when ${first} has none; errors and rate limits do not switch keys.`) : null,
+      rule('At $0', `${second ? 'when no key has credit left' : 'when the credit is used up'}, the gateway stops Gemini requests until new credit arrives, because Google could charge the card for them.`));
+  }
+
+  const daysAway = (n) => `in ${n} day${n === 1 ? '' : 's'}`;
+  // "Jan 17 · in 19 days": narrow cells may wrap after a dot, never inside a date.
+  const dotted = (...parts) => parts.filter(Boolean).map((s) => s.replace(/ /g, '\u00a0')).join('\u00a0· ');
+  function keyRow(k, st) {
+    // Out of credit: the meter is full whatever the gateway's own estimate says, because the rest of the credit
+    // was spent outside the gateway (other API keys or apps in the same organization).
+    const empty = isOutOfCredit(k);
+    const spent = spentOf(k);
+    const used = empty ? Math.max(k.credit, spent) : spent;
+    const outside = empty ? k.credit - k.cycleToDate : 0;
+    const width = k.credit ? Math.min(100, (used / k.credit) * 100) : 0;
+    const who = providerName(k);
+    let message = null;
+    const gc = k.geminiCredit;
+    if (empty && !usedUpHere(k)) {
+      // Only the unexpected case gets a note; running out through the gateway just shows the meter full.
+      message = gc ? `${who} says the Gemini credit is used up, though the gateway's balance still shows ${usd(gc.balance)}: it may have been used outside the gateway.`
+        : `${who} says this key's credit is used up, but only ${usd(k.cycleToDate)} of it went through the gateway: about ${usd(outside)} was used outside it (another app or person with this key or organization).`;
+    } else if (empty) {
+      message = null;
+    } else if (k.health && k.health.state !== 'ok' && k.health.message) {
+      message = `${who}: ${k.health.message}`;
+    } else if (!k.credit) {
+      message = gc ? `No credit amount is set for this key (GEMINI_MONTHLY_CREDIT_USD${k.slot > GEMINI_SLOT ? `_${k.slot - GEMINI_SLOT + 1}` : ''} in wrangler.jsonc), so the gateway does not stop it at $0 and Google may charge the card.`
+        : `Monthly credit amount not set (${k.slot > GPT_SLOT ? `OPENAI_MONTHLY_CREDIT_USD_${k.slot - GPT_SLOT + 1}` : 'OPENAI_MONTHLY_CREDIT_USD'} in wrangler.jsonc): spend is shown without a meter.`;
+    }
+    const checkText = k.health
+      ? `${k.health.state === 'ok' ? 'OK' : (HEALTH[k.health.state] || ['', k.health.state])[1]} · ${ago(k.health.checkedAt)}`
+      : 'not checked yet';
+    const renews = k.renewDay && k.nextRenewal ? [fmtDay(parseDay(k.nextRenewal)), daysAway(k.daysLeft)] : null;
+    // Credit usually expires in another year, so this date names the year; the days left appear once they are few.
+    // Going slightly past $0 lowers the balance but not the next month's credit, so the amount is capped at the balance.
+    const first = gc && gc.balance > 0 ? gc.soonestExpiry : null;
+    const expiresIn = first ? Math.round((parseDay(first.date) - parseDay(D.todayUtc)) / DAY) : 0;
+    return el('div', { class: 'krow' },
+      el('div', { class: 'kname' },
+        el('div', { class: 'kline' }, swatch(keyColor(k.slot)), keyName(k.slot), pill(st.kind, st.label)),
+        k.orgId ? el('div', { class: 'org' }, `org ${k.orgId}…`) : null),
+      gc ? el('div', { class: 'kgem' },
+        el('div', { class: 'kused', 'data-label': 'Balance' }, el('span', { class: 'amount' }, usd(Math.max(0, gc.balance)))),
+        el('div', { 'data-label': 'Next credit' }, renews ? dotted(`+${usd(gc.monthly)}`, ...renews) : 'not set'),
+        el('div', { 'data-label': 'Expires first' }, first
+          ? dotted(usd(Math.min(first.amount, gc.balance)), `${fmtDay(parseDay(first.date))}, ${first.date.slice(0, 4)}`, expiresIn < 60 && daysAway(expiresIn)) : '—'))
+      : [el('div', { class: 'kused', 'data-label': 'Used this cycle' },
           el('div', {}, el('span', { class: 'amount' }, usd(used)), el('span', { class: 'muted' }, k.credit ? ` of ${usd(k.credit)}` : ' (credit not set)')),
           k.credit ? el('div', { class: 'meter', role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': k.credit, 'aria-valuenow': used.toFixed(2),
             'aria-label': `${keyName(k.slot)} credit used` }, el('div', { style: `width:${width}%` })) : null),
-        el('div', { 'data-label': gc ? 'Next grant' : 'Renews' }, k.renewDay && k.nextRenewal ? (gc ? `+${usd(gc.monthly)} · ${fmtDay(parseDay(k.nextRenewal))}` : `${fmtDay(parseDay(k.nextRenewal))} · in ${k.daysLeft} day${k.daysLeft === 1 ? '' : 's'}`) : 'not set'),
-        el('div', { class: 'num', 'data-label': 'Today' }, usd(k.today)),
-        el('div', { 'data-label': 'Last check' }, checkText),
-        message ? el('p', { class: 'kmsg' }, message) : null);
-    }));
+        el('div', { 'data-label': 'Renews' }, renews ? dotted(...renews) : 'not set')],
+      el('div', { class: 'num', 'data-label': 'Today' }, usd(k.today)),
+      el('div', { 'data-label': 'Last check' }, checkText),
+      message ? el('p', { class: 'kmsg' }, message) : null);
   }
 
   function renderUsage() {
