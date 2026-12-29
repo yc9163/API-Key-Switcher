@@ -10,7 +10,6 @@ import { backends, DAY_MS, upstreamOrigin, utcDay, type Backend, type Env } from
 const DISCOVERY_RELOAD_MS = 60 * 60_000; // each instance re-reads the stored results at most hourly
 const DISCOVERY_FETCH_MS = 24 * 3_600_000; // the APIs are asked at most daily
 const STATUS_URL = 'https://status.claude.com/api/v2/summary.json';
-const STATUS_PAGE = 'https://status.claude.com';
 const STATUS_CACHE_MS = 5 * 60_000;
 const API_COMPONENT = 'Claude API';
 
@@ -107,7 +106,6 @@ export async function maybeDiscover(env: Env, now: number, cycleStartOf: (b: Bac
 
 // ---------- Anthropic status page (public, no key) ----------
 export interface AnthropicStatus {
-  indicator: string; description: string; api: string | null; url: string;
   incidents: Array<{ name: string; status: string; impact: string; url: string | null }>; checkedAt: string;
 }
 let statusCache: AnthropicStatus | null = null;
@@ -120,15 +118,9 @@ export async function anthropicStatus(now: number): Promise<AnthropicStatus | nu
     const r = await fetch(STATUS_URL, { headers: { accept: 'application/json' } });
     if (!r.ok) { await r.body?.cancel(); return statusCache; }
     const s = await r.json() as {
-      status?: { indicator?: string; description?: string };
-      components?: Array<{ name: string; status: string; group?: boolean }>;
       incidents?: Array<{ name: string; status: string; impact: string; shortlink?: string; components?: Array<{ name: string }> }>;
     };
     statusCache = {
-      indicator: s.status?.indicator ?? 'unknown',
-      description: s.status?.description ?? 'Unknown',
-      api: s.components?.find((c) => c.name.startsWith(API_COMPONENT))?.status ?? null,
-      url: STATUS_PAGE,
       // Unresolved incidents that touch the API (or don't say which component they touch).
       incidents: (s.incidents ?? [])
         .filter((i) => !i.components?.length || i.components.some((c) => c.name.startsWith(API_COMPONENT)))

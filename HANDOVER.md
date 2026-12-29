@@ -166,7 +166,8 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
 - **The dashboard shows projected unused credit as an overall estimate.** Each Claude and GPT row shows cycle spend and its renewal date.
 - **One dashboard block per company (owner's choice, 2026-12-29).** Gemini credit adds up instead of resetting, so its block has its
   own columns (Balance, Next credit, Expires first) and explains them. The tier and RPM under each Claude key were removed at the
-  owner's request; the limits are still recorded in `key_health`.
+  owner's request; the limits are still recorded in `key_health`. On 2026-12-30 the owner also removed the "Models your keys can use"
+  list and the "Anthropic API operational" label, and put Model prices above Recent errors. Open Anthropic incidents still show a notice.
 - **Per-key budgets are optional.** Use `APP_DAILY_SPEND_CAP_USD_<NAME>` for an app. `GATEWAY_USAGE_READERS` includes `local` for Windows sync. A dedicated `GATEWAY_READ_KEY` can also read usage and status.
 - **GPT background usage is settled once**, using the original caller metadata. The dashboard shows pending and unavailable costs, estimated available credit, and provider base prices. Migration `0008` adds the background response table and the index for app budgets.
 - **UTC days everywhere**, matching the Console and when credit expires.

@@ -127,9 +127,6 @@
   .notice { display: flex; gap: 8px; align-items: flex-start; color: var(--text-secondary); font-size: 13px;
             border: 1px solid var(--border); border-left: 4px solid var(--warning); border-radius: 12px; padding: 10px 14px; background: var(--surface-1); }
   .notice svg { margin-top: 2px; flex: none; }
-  a.pill { text-decoration: none; }
-  a.pill:hover { background: var(--surface-2); }
-  .badge { font-size: 11px; font-weight: 600; color: var(--text-primary); background: var(--surface-2); border-radius: 4px; padding: 1px 5px; margin-left: 6px; }
   .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; color: var(--text-secondary); }
   /* Keys: one block per company, with one row per key on wide screens and a small card per key on phones */
   .keyblocks { display: grid; gap: 12px; }
@@ -182,7 +179,7 @@
 <main id="main">
   <header class="top">
     <div>
-      <div class="title-row"><h1>API credit usage</h1><span id="overall"></span><span id="anthropic"></span></div>
+      <div class="title-row"><h1>API credit usage</h1><span id="overall"></span></div>
       <p class="sub" id="synced">Loading the latest usage…</p>
     </div>
     <button type="button" id="check" hidden>Check keys now</button>
@@ -237,20 +234,15 @@
     </div>
   </section>
 
-  <section class="card" aria-labelledby="models-title">
-    <h3 id="models-title">Models your keys can use</h3>
-    <p class="sub" id="models-sub"></p>
-    <div class="table-wrap" id="models"></div>
+  <section class="card" aria-labelledby="model-prices-title">
+    <h3 id="model-prices-title">Model prices</h3>
+    <p class="sub">Base prices in USD per million tokens. Claude cache writes are 5 minutes and 1 hour. OpenAI cache writes are 30 minutes and 12 hours. Service tiers and long context can change the price.</p>
+    <div class="table-wrap" id="model-prices"></div>
   </section>
 
   <section class="card" aria-labelledby="errors-title">
     <h3 id="errors-title">Recent errors</h3>
     <div class="table-wrap" id="errors"></div>
-  </section>
-  <section class="card" aria-labelledby="model-prices-title">
-    <h3 id="model-prices-title">Model prices</h3>
-    <p class="sub">Base prices in USD per million tokens. Claude cache writes are 5 minutes and 1 hour. OpenAI cache writes are 30 minutes and 12 hours. Service tiers and long context can change the price.</p>
-    <div class="table-wrap" id="model-prices"></div>
   </section>
   <p class="footnote"><span id="alerts-note"></span> <span id="cost-note"></span> <span id="pricing-note">Amounts are estimates from Anthropic's published prices</span> for traffic through the gateway only; the Console's (and OpenAI's) Billing page has each organization's exact balance. Days are UTC, matching the credit expiry dates.</p>
 </main>
@@ -271,8 +263,6 @@ const DATA = /*__DATA__*/null;
   const keyName = (slot) => (isGptSlot(slot) ? `GPT ${Number(slot) - GPT_SLOT + 1}` : Number(slot) >= GEMINI_SLOT ? `Gemini ${Number(slot) - GEMINI_SLOT + 1}` : `Claude ${slot}`);
   const keyColor = (slot) => (isGptSlot(slot) ? `var(--gpt-${Number(slot) - GPT_SLOT + 1}, var(--other))` : Number(slot) === GEMINI_SLOT ? 'var(--gemini)' : Number(slot) === 201 ? 'var(--gemini-2)'
     : slot >= 1 && slot <= 6 ? `var(--series-${slot})` : 'var(--other)');
-  // GPT and Gemini have their own entry points; Claude keys stand in for each other, and so do the GPT keys.
-  const isGpt = (k) => k.provider === 'openai' || k.provider === 'gemini';
   const providerName = (k) => (k.provider === 'openai' ? 'OpenAI' : k.provider === 'gemini' ? 'Google' : 'Anthropic');
   const $ = (id) => document.getElementById(id);
   const SVGNS = 'http://www.w3.org/2000/svg';
@@ -617,15 +607,8 @@ const DATA = /*__DATA__*/null;
       : warn.length ? pill('warning', `${D.keys.length - warn.length} of ${D.keys.length} keys OK`)
       : pill('good', usedUp ? `${D.keys.length - usedUp} of ${D.keys.length} keys have credit` : `All ${D.keys.length} keys OK`));
 
-    // Anthropic's own status page: tells an Anthropic-side problem apart from a problem with your keys.
+    // Open incidents from Anthropic's status page: tells an Anthropic-side problem apart from a problem with your keys.
     const st = D.anthropicStatus;
-    const API_STATE = { operational: ['good', 'operational'], degraded_performance: ['warning', 'degraded'],
-      partial_outage: ['critical', 'partial outage'], major_outage: ['critical', 'major outage'], under_maintenance: ['warning', 'maintenance'] };
-    const apiState = st && st.api ? API_STATE[st.api] || ['warning', st.api.replace(/_/g, ' ')] : null;
-    $('anthropic').replaceChildren(apiState
-      ? el('a', { class: 'pill', href: st.url, target: '_blank', rel: 'noopener noreferrer', title: `Anthropic status page: ${st.description}` },
-          icon(apiState[0]), `Anthropic API ${apiState[1]}`)
-      : '');
     const incidents = st && st.incidents ? st.incidents : [];
     $('incident').hidden = incidents.length === 0;
     if (incidents.length) {
@@ -977,29 +960,6 @@ const DATA = /*__DATA__*/null;
         .map((c) => [DAY_NAMES[c.dow], `${hourName(c.h)}–${hourName((c.h + 1) % 24)}`, c.requests.toLocaleString('en-US'), usd(c.cost)])));
   }
 
-  // ---------- Models the keys can use (Models API, refreshed daily) ----------
-  function renderModels() {
-    const models = D.models || [];
-    const keyCount = D.keys.filter((k) => !isGpt(k)).length; // Claude models, listed by the Claude keys
-    $('models-sub').textContent = models.length
-      ? `From Anthropic's Models API for each key, checked daily${D.discoveredAt ? ` (last ${ago(D.discoveredAt)})` : ''}. Prices per million tokens; new models trigger a phone alert.`
-      : 'Not checked yet: the list appears after the first daily check.';
-    if (!models.length) { $('models').replaceChildren(); return; }
-    // "new": first seen after the gateway started checking, within the last 14 days.
-    const fresh = (m) => !!D.discoveredSince && m.firstSeen > D.discoveredSince && Date.parse(D.generatedAt) - parseDay(m.firstSeen) < 14 * DAY;
-    const tokens = (v) => (v ? compact(v) : '—');
-    $('models').replaceChildren(table(
-      [{ label: 'Model' }, { label: 'ID' }, { label: 'Context', num: true }, { label: 'Max output', num: true },
-       { label: 'Input', num: true }, { label: 'Output', num: true }, { label: 'Keys' }],
-      models.map((m) => [
-        el('span', {}, m.name, fresh(m) ? el('span', { class: 'badge' }, 'new') : null),
-        el('span', { class: 'mono' }, m.id),
-        tokens(m.maxInput), tokens(m.maxOutput),
-        m.price ? usd(m.price[0]) : '—', m.price ? usd(m.price[4]) : '—',
-        m.keys.length >= keyCount ? 'all' : m.keys.map(keyName).join(', '),
-      ])));
-  }
-
   function renderErrors() {
     if (!D.errors.length) {
       $('errors').replaceChildren(el('div', { class: 'empty' }, 'No failed requests recorded.'));
@@ -1011,10 +971,7 @@ const DATA = /*__DATA__*/null;
   }
 
   function renderModelPrices() {
-    const prices = D.modelPrices ?? (D.models || []).flatMap((m) => m.price ? [{
-      model: m.id, provider: 'Claude', input: m.price[0], output: m.price[4],
-      cacheRead: m.price[3], cacheWriteShort: m.price[1], cacheWriteLong: m.price[2],
-    }] : []);
+    const prices = D.modelPrices || [];
     const amount = (value) => value == null ? '—' : usd(value);
     $('model-prices').replaceChildren(prices.length ? table(
       [{ label: 'Provider' }, { label: 'Model' }, { label: 'Input', num: true }, { label: 'Cached input', num: true },
@@ -1029,9 +986,8 @@ const DATA = /*__DATA__*/null;
     D = data;
     renderCredit();
     renderUsage();
-    renderModels();
-    renderErrors();
     renderModelPrices();
+    renderErrors();
   }
 
   let resizeTimer;

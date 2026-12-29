@@ -263,13 +263,7 @@ export async function dashboardData(env: Env, now: number) {
         fetchedAt: openaiPriceState.fetchedAt, error: openaiPriceState.error } : null,
       gemini: keys.some((b) => b.provider === 'gemini') ? { source: geminiPriceState.table ? GEMINI_PRICING_URL : 'built-in',
         fetchedAt: geminiPriceState.fetchedAt, error: geminiPriceState.error } : null },
-    // Found through Anthropic's APIs (src/discover.ts): models each key can use, cost-report access, service status.
-    models: Object.entries(discovery.models)
-      .map(([id, m]) => ({ id, name: m.name, created: m.created, maxInput: m.maxInput, maxOutput: m.maxOutput,
-        firstSeen: m.firstSeen, keys: m.keys, price: priceFor(id) }))
-      .sort((a, b) => (b.created ?? '').localeCompare(a.created ?? '') || a.id.localeCompare(b.id)),
-    discoveredAt: discovery.checkedAt,
-    discoveredSince: discovery.firstRun,
+    // Found through Anthropic's APIs (src/discover.ts): cost-report access, open incidents.
     costReport: Object.fromEntries(Object.entries(discovery.costReport).map(([slot, c]) => [slot, c.status])),
     anthropicStatus: status,
     checkCooldownMinutes: CHECK_NOW_COOLDOWN_MS / 60_000,
