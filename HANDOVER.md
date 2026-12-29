@@ -183,6 +183,9 @@ That holds for one-line settings changes too: a renewal day or the cap edited on
   memory, so the stop holds even when D1 writes fail (see 2026-12-16). Models
   missing from Google's pricing page (24 of the 52 the key could use on 2026-12-17, e.g. gemini-2.5-pro) count at the
   dearest listed rates, so they can't slip past the stop at $0.
+- **Free credit only, no paid top-ups (owner's choice, 2026-12-29).** When credit is gone, requests fail until the next
+  credit arrives. One known limitation is therefore left alone: `GEMINI_EXTRA_CREDITS` added after a Gemini key has run out
+  takes effect only at that key's next monthly grant.
 - **Running out is not "down" (owner's choice, 2026-12-17).** Credit used up through the gateway is routine: grey "Used up",
   full meter, no banner, no alert. Down (red, banner, alert) means the key can't be used: invalid or revoked, billing,
   no permission, or credit gone while the gateway had spent under 90% of it. Gemini's row shows its balance, not a meter.
