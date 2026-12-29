@@ -103,7 +103,7 @@ export const openaiOrigin = (env: Env): string => env.OPENAI_UPSTREAM_ORIGIN || 
 export const geminiOrigin = (env: Env): string => env.GEMINI_UPSTREAM_ORIGIN || GEMINI_ORIGIN;
 /** How a key slot is named on the dashboard and in notifications. */
 export const keyLabel = (slot: number): string =>
-  isOpenAISlot(slot) ? `GPT ${slot - OPENAI_SLOT + 1}` : slot === GEMINI_SLOT ? 'Gemini' : `Key ${slot}`;
+  isOpenAISlot(slot) ? `GPT ${slot - OPENAI_SLOT + 1}` : slot === GEMINI_SLOT ? 'Gemini' : `Claude ${slot}`;
 
 /** The gateway key a caller sent: x-api-key (Anthropic SDKs), Authorization: Bearer (OpenAI SDKs), and for
  * /gemini paths also x-goog-api-key or ?key= (how Google's SDKs and examples send an API key). */

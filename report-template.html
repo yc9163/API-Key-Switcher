@@ -260,7 +260,7 @@ const DATA = /*__DATA__*/null;
   const GEMINI_SLOT = 200; // the Gemini key's
   // Keep each key's label and colour stable even when another key is disabled.
   const isGptSlot = (slot) => Number(slot) >= GPT_SLOT && Number(slot) < GEMINI_SLOT;
-  const keyName = (slot) => (isGptSlot(slot) ? `GPT ${Number(slot) - GPT_SLOT + 1}` : Number(slot) === GEMINI_SLOT ? 'Gemini' : `Key ${slot}`);
+  const keyName = (slot) => (isGptSlot(slot) ? `GPT ${Number(slot) - GPT_SLOT + 1}` : Number(slot) === GEMINI_SLOT ? 'Gemini' : `Claude ${slot}`);
   const keyColor = (slot) => (isGptSlot(slot) ? `var(--gpt-${Number(slot) - GPT_SLOT + 1}, var(--other))` : Number(slot) === GEMINI_SLOT ? 'var(--gemini)'
     : slot >= 1 && slot <= 6 ? `var(--series-${slot})` : 'var(--other)');
   // GPT and Gemini have their own entry points; Claude keys stand in for each other, and so do the GPT keys.
@@ -687,7 +687,7 @@ const DATA = /*__DATA__*/null;
     const cr = D.costReport || {};
     const exactSlots = Object.entries(cr).filter(([, s]) => s === 200).map(([s]) => s);
     $('cost-note').textContent = !Object.keys(cr).length ? ''
-      : exactSlots.length ? `Spend for Key ${exactSlots.join(', ')} comes from Anthropic's cost report.`
+      : exactSlots.length ? `Spend for ${exactSlots.map(keyName).join(', ')} comes from Anthropic's cost report.`
       : "Anthropic's cost report doesn't accept these keys (it needs an Admin API key, which individual accounts can't create), so spend is estimated.";
     const pr = D.pricing;
     $('pricing-note').textContent = !pr ? "Amounts are estimates from Anthropic's published prices"

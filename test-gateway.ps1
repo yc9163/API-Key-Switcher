@@ -18,10 +18,10 @@ for ($i = 1; $i -le $Count; $i++) {
     $r = Invoke-WebRequest -UseBasicParsing -Uri "$Base/v1/messages" -Method Post -Headers $headers `
       -ContentType 'application/json' -Body $payload
     $text = ($r.Content | ConvertFrom-Json).content | Where-Object { $_.type -eq 'text' } | Select-Object -First 1
-    "#$i  HTTP $($r.StatusCode)  key slot $($r.Headers['x-gateway-backend'])  reply: $($text.text)"
+    "#$i  HTTP $($r.StatusCode)  Claude $($r.Headers['x-gateway-backend'])  reply: $($text.text)"
   } catch {
     $resp = $_.Exception.Response
     $body = (New-Object System.IO.StreamReader($resp.GetResponseStream())).ReadToEnd()
-    "#$i  HTTP $([int]$resp.StatusCode)  key slot $($resp.Headers['x-gateway-backend'])  error: $body"
+    "#$i  HTTP $([int]$resp.StatusCode)  Claude $($resp.Headers['x-gateway-backend'])  error: $body"
   }
 }

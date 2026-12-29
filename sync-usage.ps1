@@ -164,12 +164,15 @@ $slots = @(@($status.keys | ForEach-Object { [string]$_.slot }) + @($all | ForEa
   Where-Object { $_ } | Sort-Object { [int]$_ } -Unique)
 
 $ledger = New-Object System.Collections.Generic.List[object]
+function Get-GatewaySlotLabel([int]$slot) {
+  # Match the dashboard even for historical slots no longer returned by /gateway/status.
+  if ([int]$slot -ge 100 -and [int]$slot -lt 200) { "GPT $([int]$slot - 100 + 1)" }
+  elseif ([int]$slot -eq 200) { 'Gemini' }
+  else { "Claude $slot" }
+}
 foreach ($slot in $slots) {
   $info = $slotInfo[$slot]
-  # Match the dashboard even for historical slots no longer returned by /gateway/status.
-  $label = if ([int]$slot -ge 100 -and [int]$slot -lt 200) { "GPT $([int]$slot - 100 + 1)" }
-           elseif ([int]$slot -eq 200) { 'Gemini' }
-           else { "Key $slot" }
+  $label = Get-GatewaySlotLabel $slot
   $renewDay = $null
   $orgId = ''
   if ($info) { $renewDay = $info.credit_expiry_day; $orgId = $info.organization_id }
@@ -235,7 +238,7 @@ foreach ($k in ($d.keys | Sort-Object { if ($null -eq $_.priority) { 999 } else 
   elseif ($k.priority -eq 1) { $state = 'in use' }
   $renew = 'renewal day not set'
   if ($k.nextRenewal) { $renew = "renews $($k.nextRenewal)" }
-  $name = $(if ($k.label) { $k.label } else { "Key $($k.slot)" })
+  $name = $(if ($k.label) { $k.label } else { Get-GatewaySlotLabel $k.slot })
   '{0}: ${1:N2} of ${2} used this cycle ({3}) - {4}' -f $name, $k.cycleToDate, $k.credit, $renew, $state
 }
 'Spending pace: ${0:N2}/day (last 7 days). Estimates cover gateway traffic only; Console > Billing is exact.' -f $d.burnPerDay

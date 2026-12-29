@@ -37,6 +37,8 @@ knowing next time (a new key, a changed renewal day, a decision, a new idea) bel
 
 ### Anthropic keys
 
+The dashboard, alerts, status API and new exports label slots 1?6 as Claude 1?6. Numeric slots and secret names are unchanged.
+
 Six Claude Max 20x accounts, each its own Console organization with $200 of API credit per billing cycle, expiring at
 the end of the cycle with no rollover. Each organization is Start tier: 4,000 RPM, 2M input and 400K output tokens per
 minute on Claude Opus 5.5, and a $500/month Console spend cap. All six could use the same 13 models at the last check.

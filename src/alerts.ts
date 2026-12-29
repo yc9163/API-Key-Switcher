@@ -66,9 +66,9 @@ export async function keyAlert(env: Env, slot: number, down: boolean, reason: st
       : await db.prepare(`UPDATE alert_state SET value = 'ok', updated_at = ?2 WHERE name = ?1 AND value = 'down'`)
           .bind(`key:${slot}`, now).run();
     if (!changed.meta.changes) return;
+    const name = keyLabel(slot);
     if (isOpenAISlot(slot) || slot === GEMINI_SLOT) {
       // The GPT keys stand in for each other; Gemini has no stand-in. Claude is never affected.
-      const name = keyLabel(slot);
       const family = isOpenAISlot(slot) ? 'GPT' : 'Gemini';
       let usable = 0;
       let total = 1;
@@ -90,15 +90,15 @@ export async function keyAlert(env: Env, slot: number, down: boolean, reason: st
     const usable = Math.max(0, total - (row?.n ?? 0));
     if (down) {
       await notify(env, {
-        title: usable === 0 ? '所有 Claude key 都不可用' : `Claude Key ${slot} 不可用`,
-        message: `Key ${slot}: ${reason}\n${usable === 0 ? '经过 gateway 的请求现在都会失败。' : `请求已自动转到其他 key（还有 ${usable}/${total} 个可用）。`}`,
+        title: usable === 0 ? '所有 Claude key 都不可用' : `${name} 不可用`,
+        message: `${name}: ${reason}\n${usable === 0 ? '经过 gateway 的请求现在都会失败。' : `请求已自动转到其他 key（还有 ${usable}/${total} 个可用）。`}`,
         priority: usable === 0 ? 'urgent' : 'high',
         tags: ['rotating_light'],
       });
     } else {
       await notify(env, {
-        title: `Claude Key ${slot} 恢复正常`,
-        message: `Key ${slot} 又可以用了（${usable}/${total} 个 key 可用）。${reason ? `\n${reason}` : ''}`,
+        title: `${name} 恢复正常`,
+        message: `${name} 又可以用了（${usable}/${total} 个 key 可用）。${reason ? `\n${reason}` : ''}`,
         priority: 'default',
         tags: ['white_check_mark'],
       });
